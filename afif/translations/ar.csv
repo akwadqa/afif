@@ -1,0 +1,6 @@
+The approval failed because the Sanadi {0} step failed: {1}. The registration stays in its current status. Fix the problem and approve again.,فشلت الموافقة لأن خطوة {0} في سندي فشلت: {1}. يبقى التسجيل في حالته الحالية. أصلح المشكلة ثم وافق مرة أخرى.
+Sanadi Registration Failed,فشل التسجيل في سندي
+authentication,تسجيل الدخول
+token validation,التحقق من الرمز
+beneficiary registration,تسجيل المستفيد
+Sanadi did not return a token,لم يرجع سندي رمز الدخول
