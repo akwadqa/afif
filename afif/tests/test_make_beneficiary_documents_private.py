@@ -1,0 +1,69 @@
+import os
+
+import frappe
+from frappe.tests import IntegrationTestCase
+
+from afif.api.test_scholarship import make_beneficiary_user, make_registration
+from afif.patches.make_beneficiary_documents_private import execute
+
+
+class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
+	def setUp(self):
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(make_beneficiary_user())
+		self.registration = make_registration(0)
+		frappe.set_user("Administrator")
+
+	def make_public_file(self, name: str, doctype: str = "Beneficiaries Registration"):
+		return frappe.get_doc(
+			{
+				"doctype": "File",
+				"file_name": name,
+				"content": f"content of {name}".encode(),
+				"is_private": 0,
+				"attached_to_doctype": doctype,
+				"attached_to_name": self.registration,
+			}
+		).insert(ignore_permissions=True)
+
+	def test_public_documents_become_private(self):
+		file = self.make_public_file("patch-test-document.txt")
+		self.assertTrue(file.file_url.startswith("/files/"))
+
+		execute()
+
+		file.reload()
+		self.assertEqual(file.is_private, 1)
+		self.assertTrue(file.file_url.startswith("/private/files/"))
+		self.assertTrue(os.path.exists(frappe.get_site_path(file.file_url.lstrip("/"))))
+
+	def test_files_of_other_documents_stay_public(self):
+		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")
+
+		execute()
+
+		file.reload()
+		self.assertEqual(file.is_private, 0)
+
+	def test_a_missing_file_does_not_stop_the_others(self):
+		missing = self.make_public_file("patch-test-missing.txt")
+		os.remove(frappe.get_site_path("public", "files", missing.file_url.split("/")[-1]))
+		other = self.make_public_file("patch-test-other.txt")
+
+		execute()
+
+		other.reload()
+		self.assertEqual(other.is_private, 1)
+		missing.reload()
+		self.assertEqual(missing.is_private, 0)
+
+	def test_running_twice_changes_nothing_more(self):
+		file = self.make_public_file("patch-test-twice.txt")
+
+		execute()
+		file.reload()
+		url = file.file_url
+		execute()
+
+		file.reload()
+		self.assertEqual(file.file_url, url)
