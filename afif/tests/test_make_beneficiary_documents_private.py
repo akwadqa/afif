@@ -44,6 +44,23 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		)
 		self.assertEqual(comment, f"{COMMENT_PREFIX}{old_url} -> {file.file_url}")
 
+	def test_the_attached_document_keeps_its_modified_date(self):
+		last_modified = "2024-01-02 03:04:05.000000"
+		frappe.db.set_value(
+			"Beneficiaries Registration",
+			self.registration,
+			{"modified": last_modified, "modified_by": "Administrator"},
+			update_modified=False,
+		)
+		self.make_public_file("patch-test-modified.txt")
+
+		execute()
+
+		values = frappe.db.get_value(
+			"Beneficiaries Registration", self.registration, ["modified", "modified_by"], as_dict=True
+		)
+		self.assertEqual(str(values.modified), last_modified)
+
 	def test_files_of_other_documents_stay_public(self):
 		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")
 
