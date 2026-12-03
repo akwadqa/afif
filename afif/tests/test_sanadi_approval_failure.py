@@ -18,6 +18,13 @@ class NotSavedSanadi(FakeSanadi):
         return super().get_answer(endpoint)
 
 
+class AlreadyExistingSanadi(FakeSanadi):
+    def get_answer(self, endpoint: str) -> dict:
+        if endpoint == "aids/beneficiary":
+            return {"sc": 200, "rs": {"first": "BENEIFICARY_ALREADY_EXISTING", "second": None}}
+        return super().get_answer(endpoint)
+
+
 class TestSanadiApprovalFailure(IntegrationTestCase):
     def setUp(self):
         self.sanadi = FakeSanadi()
@@ -71,6 +78,11 @@ class TestSanadiApprovalFailure(IntegrationTestCase):
         sanadi = NotSavedSanadi()
         with patch("afif.hooks_call.requests.post", side_effect=sanadi.post):
             self.assert_approval_blocked("REJECTED")
+
+    def test_a_known_sanadi_code_is_explained_in_plain_words(self):
+        sanadi = AlreadyExistingSanadi()
+        with patch("afif.hooks_call.requests.post", side_effect=sanadi.post):
+            self.assert_approval_blocked("already exists in Sanadi")
 
     def test_the_approval_can_be_retried_after_the_problem_is_fixed(self):
         self.sanadi.failing_endpoint = "auth/integration/login"

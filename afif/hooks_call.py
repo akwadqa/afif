@@ -63,9 +63,14 @@ class SanadiRegistrationError(frappe.ValidationError):
     pass
 
 
+SANADI_ERROR_MESSAGES = {
+    "BENEIFICARY_ALREADY_EXISTING": "A beneficiary with the same ID number already exists in Sanadi.",
+}
+
+
 def throw_sanadi_error(step, reason):
     frappe.throw(
-        _("The approval failed because the Sanadi {0} step failed: {1}. The registration stays in its current status. Fix the problem and approve again.").format(
+        _("The approval failed. Sanadi could not complete {0}: {1} The registration was not approved and keeps its current status. Once the problem is fixed, approve it again.").format(
             _(step), frappe.utils.escape_html(str(reason))
         ),
         SanadiRegistrationError,
@@ -80,7 +85,12 @@ def get_sanadi_failure_reason(response):
         body = None
 
     if isinstance(body, dict):
-        reason = body.get("ms") or body.get("message") or body.get("error")
+        result = body.get("rs")
+        code = result.get("first") if isinstance(result, dict) else None
+        if isinstance(code, str) and code in SANADI_ERROR_MESSAGES:
+            return f"{_(SANADI_ERROR_MESSAGES[code])} ({code})"
+
+        reason = body.get("ms") or body.get("message") or body.get("error") or code
         if reason:
             return reason
         if body:
