@@ -1,168 +1,204 @@
 import os
+import shutil
 from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import get_datetime
 
 from afif.api.test_scholarship import make_beneficiary_user, make_registration
 from afif.patches.make_beneficiary_documents_private import COMMENT_PREFIX, execute
 
+OLD_MODIFIED = "2024-01-02 03:04:05"
+
 
 class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 	def setUp(self):
+		limit_patch_to_test_files(self)
 		self.addCleanup(frappe.set_user, "Administrator")
+
 		frappe.set_user(make_beneficiary_user())
 		self.registration = make_registration(0)
 		frappe.set_user("Administrator")
+		frappe.db.set_value(
+			"Beneficiaries Registration", self.registration, "modified", OLD_MODIFIED, update_modified=False
+		)
 
-	def make_public_file(self, name: str, doctype: str = "Beneficiaries Registration", content: bytes | None = None):
+	def make_file(self, file_name, content=None, is_private=0, doctype="Beneficiaries Registration", name=None):
 		return frappe.get_doc(
 			{
 				"doctype": "File",
-				"file_name": name,
-				"content": content or f"content of {name}".encode(),
-				"is_private": 0,
+				"file_name": file_name,
+				"content": content or f"content of {file_name}".encode(),
+				"is_private": is_private,
 				"attached_to_doctype": doctype,
-				"attached_to_name": self.registration,
+				"attached_to_name": name or self.registration,
 			}
 		).insert(ignore_permissions=True)
 
-	def test_public_documents_become_private(self):
-		file = self.make_public_file("patch-test-document.txt")
+	def put_in_field(self, file, fieldname, registration=None):
+		frappe.db.set_value("File", file.name, "attached_to_field", fieldname)
+		frappe.db.set_value(
+			"Beneficiaries Registration", registration or self.registration, fieldname, file.file_url, update_modified=False
+		)
+
+	def get_field(self, fieldname, registration=None):
+		return frappe.db.get_value("Beneficiaries Registration", registration or self.registration, fieldname)
+
+	def read(self, file_url):
+		with open(frappe.get_site_path(file_url.lstrip("/")), "rb") as handle:
+			return handle.read()
+
+	def test_a_document_file_is_moved_and_its_field_updated(self):
+		file = self.make_file("patch-test-qid.txt")
+		self.put_in_field(file, "qid")
 		old_url = file.file_url
-		self.assertTrue(old_url.startswith("/files/"))
 
 		execute()
 
 		file.reload()
-		self.assertEqual(file.is_private, 1)
-		self.assertTrue(file.file_url.startswith("/private/files/"))
-		self.assertTrue(os.path.exists(frappe.get_site_path(file.file_url.lstrip("/"))))
-		comment = frappe.db.get_value(
-			"Comment",
-			{"reference_doctype": "File", "reference_name": file.name, "comment_type": "Info"},
-			"content",
-		)
+		self.assertEqual((file.is_private, file.file_url), (1, "/private/files/patch-test-qid.txt"))
+		self.assertEqual(self.get_field("qid"), file.file_url)
+		self.assertEqual(self.read(file.file_url), b"content of patch-test-qid.txt")
+		self.assertFalse(os.path.exists(frappe.get_site_path("public", "files", "patch-test-qid.txt")))
+		comment = frappe.db.get_value("Comment", {"reference_doctype": "File", "reference_name": file.name}, "content")
 		self.assertEqual(comment, f"{COMMENT_PREFIX}{old_url} -> {file.file_url}")
 
-	def test_the_attached_document_keeps_its_modified_date(self):
-		last_modified = "2024-01-02 03:04:05.000000"
-		frappe.db.set_value(
-			"Beneficiaries Registration",
-			self.registration,
-			{"modified": last_modified, "modified_by": "Administrator"},
-			update_modified=False,
-		)
-		self.make_public_file("patch-test-modified.txt")
+	def test_the_document_keeps_its_modified_date(self):
+		self.put_in_field(self.make_file("patch-test-modified.txt"), "passport")
 
 		execute()
 
-		values = frappe.db.get_value(
-			"Beneficiaries Registration", self.registration, ["modified", "modified_by"], as_dict=True
-		)
-		self.assertEqual(str(values.modified), last_modified)
+		modified = frappe.db.get_value("Beneficiaries Registration", self.registration, "modified")
+		self.assertEqual(modified, get_datetime(OLD_MODIFIED))
 
-	def test_a_name_already_used_in_the_private_folder_is_not_overwritten(self):
-		private = frappe.get_doc(
+	def test_every_field_and_record_that_shares_the_url_is_updated(self):
+		file = self.make_file("patch-test-shared.txt")
+		self.put_in_field(file, "qid")
+		second = frappe.get_doc(
 			{
 				"doctype": "File",
-				"file_name": "patch-test-collision.txt",
-				"content": b"private copy",
-				"is_private": 1,
+				"file_url": file.file_url,
 				"attached_to_doctype": "Beneficiaries Registration",
 				"attached_to_name": self.registration,
 			}
 		).insert(ignore_permissions=True)
-		public = self.make_public_file("patch-test-collision.txt", content=b"public copy")
-		frappe.db.set_value("File", public.name, "attached_to_field", "qid")
-		frappe.db.set_value("Beneficiaries Registration", self.registration, "qid", public.file_url)
+		self.put_in_field(second, "passport")
+
+		execute()
+
+		file.reload()
+		second.reload()
+		self.assertEqual(second.file_url, file.file_url)
+		self.assertEqual((self.get_field("qid"), self.get_field("passport")), (file.file_url, file.file_url))
+
+	def test_a_field_without_its_own_file_record_is_updated(self):
+		file = self.make_file("patch-test-orphan.txt")
+		frappe.db.set_value("Beneficiaries Registration", self.registration, "iban_picture", file.file_url)
+
+		execute()
+
+		file.reload()
+		self.assertEqual(self.get_field("iban_picture"), file.file_url)
+
+	def test_a_field_that_holds_another_file_is_not_touched(self):
+		old = self.make_file("patch-test-replaced.txt")
+		frappe.db.set_value("File", old.name, "attached_to_field", "qid")
+		current = self.make_file("patch-test-current.txt", is_private=1)
+		frappe.db.set_value("Beneficiaries Registration", self.registration, "qid", current.file_url)
+
+		execute()
+
+		self.assertEqual(self.get_field("qid"), current.file_url)
+
+	def test_a_name_taken_in_the_private_folder_gets_the_document_id(self):
+		taken = self.make_file("patch-test-taken.txt", content=b"private copy", is_private=1)
+		public = self.make_file("patch-test-taken.txt", content=b"public copy")
+		self.put_in_field(public, "qid")
 
 		execute()
 
 		public.reload()
-		self.assertEqual(public.is_private, 1)
-		self.assertEqual(public.file_url, f"/private/files/patch-test-collision - {self.registration}.txt")
-		self.assertEqual(frappe.db.get_value("Beneficiaries Registration", self.registration, "qid"), public.file_url)
-		with open(frappe.get_site_path(private.file_url.lstrip("/")), "rb") as handle:
-			self.assertEqual(handle.read(), b"private copy")
-		with open(frappe.get_site_path(public.file_url.lstrip("/")), "rb") as handle:
-			self.assertEqual(handle.read(), b"public copy")
+		self.assertEqual(public.file_url, f"/private/files/patch-test-taken - {self.registration}.txt")
+		self.assertEqual(self.read(public.file_url), b"public copy")
+		self.assertEqual(self.read(taken.file_url), b"private copy")
 
-	def test_a_file_in_a_table_field_is_converted_and_its_row_is_updated(self):
-		private = frappe.get_doc(
-			{
-				"doctype": "File",
-				"file_name": "patch-test-table.txt",
-				"content": b"private copy",
-				"is_private": 1,
-				"attached_to_doctype": "Beneficiaries Registration",
-				"attached_to_name": self.registration,
-			}
-		).insert(ignore_permissions=True)
-		public = self.make_public_file("patch-test-table.txt", content=b"public copy")
-		frappe.db.set_value("File", public.name, "attached_to_field", "additional_attachments")
-		row = frappe.get_doc(
-			{
-				"doctype": "Beneficiary Additional Document",
-				"parent": self.registration,
-				"parenttype": "Beneficiaries Registration",
-				"parentfield": "additional_attachments",
-				"attachment": public.file_url,
-			}
+	def test_a_file_shared_with_another_doctype_is_copied(self):
+		document = self.make_file("patch-test-donation.txt")
+		donation_file = frappe.get_doc(
+			{"doctype": "File", "file_url": document.file_url, "attached_to_doctype": "Donation Project"}
 		).insert(ignore_permissions=True)
 
 		execute()
 
-		public.reload()
-		self.assertEqual(public.is_private, 1)
-		self.assertEqual(public.attached_to_field, "additional_attachments")
-		self.assertEqual(public.file_url, f"/private/files/patch-test-table - {self.registration}.txt")
-		self.assertEqual(frappe.db.get_value("Beneficiary Additional Document", row.name, "attachment"), public.file_url)
-		self.assertTrue(os.path.exists(frappe.get_site_path(private.file_url.lstrip("/"))))
+		document.reload()
+		donation_file.reload()
+		self.assertEqual(document.is_private, 1)
+		self.assertEqual((donation_file.is_private, donation_file.file_url), (0, "/files/patch-test-donation.txt"))
+		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-donation.txt")))
 
-	def test_a_failing_file_is_put_back_and_the_others_still_convert(self):
-		failing = self.make_public_file("patch-test-failing.txt")
-		other = self.make_public_file("patch-test-ok.txt")
-		save = frappe.model.document.Document.save
+	def test_a_public_thumbnail_is_moved_with_its_file(self):
+		file = self.make_file("patch-test-image.txt")
+		thumbnail = frappe.get_site_path("public", "files", "patch-test-image_small.txt")
+		with open(thumbnail, "wb") as handle:
+			handle.write(b"thumbnail")
+		frappe.db.set_value("File", file.name, "thumbnail_url", "/files/patch-test-image_small.txt")
 
-		def fail_after_the_move(doc, *args, **kwargs):
-			result = save(doc, *args, **kwargs)
-			if doc.doctype == "File" and doc.name == failing.name:
-				raise frappe.ValidationError("failure after the move")
-			return result
+		execute()
 
-		with patch("frappe.model.document.Document.save", fail_after_the_move):
-			execute()
+		file.reload()
+		self.assertEqual(file.thumbnail_url, "/private/files/patch-test-image_small.txt")
+		self.assertFalse(os.path.exists(thumbnail))
 
-		failing.reload()
-		self.assertEqual((failing.is_private, failing.file_url), (0, "/files/patch-test-failing.txt"))
-		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-failing.txt")))
+	def test_a_missing_file_changes_nothing_and_the_others_continue(self):
+		missing = self.make_file("patch-test-missing.txt")
+		self.put_in_field(missing, "qid")
+		os.remove(frappe.get_site_path("public", "files", "patch-test-missing.txt"))
+		other = self.make_file("patch-test-other.txt")
+
+		execute()
+
+		missing.reload()
 		other.reload()
+		self.assertEqual((missing.is_private, missing.file_url), (0, "/files/patch-test-missing.txt"))
+		self.assertEqual(self.get_field("qid"), "/files/patch-test-missing.txt")
 		self.assertEqual(other.is_private, 1)
 
-	def test_files_of_other_documents_stay_public(self):
-		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")
+	def test_a_failure_while_moving_puts_everything_back(self):
+		file = self.make_file("patch-test-failing.txt")
+		self.put_in_field(file, "qid")
 
-		execute()
+		with patch("afif.patches.make_beneficiary_documents_private.shutil.move", side_effect=OSError("disk full")):
+			execute()
 
+		file.reload()
+		self.assertEqual((file.is_private, file.file_url), (0, "/files/patch-test-failing.txt"))
+		self.assertEqual(self.get_field("qid"), "/files/patch-test-failing.txt")
+		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-failing.txt")))
+		self.assertFalse(frappe.db.exists("Comment", {"reference_doctype": "File", "reference_name": file.name}))
+
+	def test_a_failing_thumbnail_undoes_the_file_move(self):
+		file = self.make_file("patch-test-undo.txt")
+		with open(frappe.get_site_path("public", "files", "patch-test-undo_small.txt"), "wb") as handle:
+			handle.write(b"thumbnail")
+		frappe.db.set_value("File", file.name, "thumbnail_url", "/files/patch-test-undo_small.txt")
+		move = shutil.move
+
+		def fail_on_thumbnail(source, target):
+			if "_small" in source:
+				raise OSError("disk full")
+			return move(source, target)
+
+		with patch("afif.patches.make_beneficiary_documents_private.shutil.move", side_effect=fail_on_thumbnail):
+			execute()
+
+		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-undo.txt")))
+		self.assertFalse(os.path.exists(frappe.get_site_path("private", "files", "patch-test-undo.txt")))
 		file.reload()
 		self.assertEqual(file.is_private, 0)
 
-	def test_a_missing_file_does_not_stop_the_others(self):
-		missing = self.make_public_file("patch-test-missing.txt")
-		os.remove(frappe.get_site_path("public", "files", missing.file_url.split("/")[-1]))
-		other = self.make_public_file("patch-test-other.txt")
-
-		execute()
-
-		other.reload()
-		self.assertEqual(other.is_private, 1)
-		missing.reload()
-		self.assertEqual(missing.is_private, 0)
-		self.assertFalse(frappe.db.exists("Comment", {"reference_doctype": "File", "reference_name": missing.name}))
-
 	def test_running_twice_changes_nothing_more(self):
-		file = self.make_public_file("patch-test-twice.txt")
+		file = self.make_file("patch-test-twice.txt")
 
 		execute()
 		file.reload()
@@ -171,3 +207,26 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 
 		file.reload()
 		self.assertEqual(file.file_url, url)
+		self.assertEqual(frappe.db.count("Comment", {"reference_doctype": "File", "reference_name": file.name}), 1)
+
+
+def limit_patch_to_test_files(test_case):
+	"""Make the patch see only files named patch-test-*, so the tests never touch real files on the site."""
+	module = "afif.patches.make_beneficiary_documents_private"
+	get_file_urls = frappe.get_attr(f"{module}.get_file_urls")
+	get_field_references = frappe.get_attr(f"{module}.get_field_references")
+
+	def is_test_url(url):
+		return "patch-test-" in url
+
+	for patcher in (
+		patch(f"{module}.get_file_urls", lambda: {url for url in get_file_urls() if is_test_url(url)}),
+		patch(
+			f"{module}.get_field_references",
+			lambda: {url: refs for url, refs in get_field_references().items() if is_test_url(url)},
+		),
+		# The patch commits after each file; the test must stay inside its own transaction.
+		patch("frappe.db.commit"),
+	):
+		patcher.start()
+		test_case.addCleanup(patcher.stop)

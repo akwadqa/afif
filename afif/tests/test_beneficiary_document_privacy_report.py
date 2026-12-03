@@ -6,10 +6,12 @@ from frappe.tests import IntegrationTestCase
 from afif.afif.report.beneficiary_document_privacy.beneficiary_document_privacy import execute
 from afif.api.test_scholarship import make_beneficiary_user, make_registration
 from afif.patches.make_beneficiary_documents_private import execute as make_documents_private
+from afif.tests.test_make_beneficiary_documents_private import limit_patch_to_test_files
 
 
 class TestBeneficiaryDocumentPrivacyReport(IntegrationTestCase):
 	def setUp(self):
+		limit_patch_to_test_files(self)
 		self.addCleanup(frappe.set_user, "Administrator")
 		frappe.set_user(make_beneficiary_user())
 		self.registration = make_registration(0)
@@ -40,7 +42,7 @@ class TestBeneficiaryDocumentPrivacyReport(IntegrationTestCase):
 		self.assertEqual(row.registration_status, "New Registration")
 
 	def test_a_file_converted_by_the_patch_shows_its_old_url(self):
-		file = self.make_file("report-test-converted.txt", is_private=0)
+		file = self.make_file("patch-test-report-converted.txt", is_private=0)
 		old_url = file.file_url
 
 		make_documents_private()

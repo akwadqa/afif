@@ -1,8 +1,12 @@
 import os
+import shutil
+from collections import defaultdict
+from itertools import count
+from urllib.parse import unquote
 
 import frappe
 
-DOCUMENT_DOCTYPES = ["Beneficiaries Registration", "Beneficiary Request", "Beneficiary Additional Document"]
+DOCUMENT_DOCTYPES = ("Beneficiaries Registration", "Beneficiary Request", "Beneficiary Additional Document")
 ATTACH_FIELDTYPES = ("Attach", "Attach Image")
 # The report reads this comment to show what the patch changed.
 COMMENT_PREFIX = "Made private by patch: "
@@ -11,52 +15,35 @@ COMMENT_PREFIX = "Made private by patch: "
 def execute():
 	"""Make the public documents of beneficiaries private.
 
-	Saving a File with is_private set moves it on disk and updates its URL everywhere it is used.
-	The attached document keeps its modified date, so list views keep their order.
-	A public file whose name is already taken in the private folder gets the ID of its document added
-	to the name first, for example 'scan - SA-1234-2024.png'.
-	Each converted File gets a comment with its old and new URL. A file that cannot be moved
-	(missing, or a disk error) is left as it was, reported and skipped, so one bad file does not
-	stop the migration. Run again after fixing it.
+	Works per physical file and does not use File.save: Frappe's save also rewrites every File with the
+	same content, and writes the new URL into the attached field without checking what it holds.
+	For each public URL used by a beneficiary document:
+	- its File records and every field that holds exactly that URL get the private URL;
+	- the documents keep their modified date, so list views keep their order;
+	- the file (and its thumbnail) is moved to the private folder, or copied when a record of another
+	  DocType, such as a donation image, still uses the public file;
+	- a name already taken in the private folder gets the document ID added: 'scan - SA-1234-2024.png'.
+	A file that fails (missing on disk, or any other error) is left exactly as it was and reported.
+	The patch is safe to run again.
 	"""
-	converted = 0
-	failed = []
+	references = get_field_references()
+	urls = sorted(get_file_urls() | set(references))
+	converted, failed = 0, []
 
-	for name in frappe.get_all(
-		"File", filters={"is_private": 0, "attached_to_doctype": ["in", DOCUMENT_DOCTYPES]}, pluck="name"
-	):
-		# An earlier File that shares the same file_url may have converted this one already.
-		file = frappe.get_doc("File", name)
-		if file.is_private:
-			continue
-
-		old_url = file.file_url
-		last_modified = file.attached_to_name and frappe.db.get_value(
-			file.attached_to_doctype, file.attached_to_name, ["modified", "modified_by"], as_dict=True
-		)
-		renamed = None
+	for public_url in urls:
 		frappe.db.savepoint("make_file_private")
 		try:
-			if is_name_taken_in_private_folder(old_url):
-				renamed = rename_public_file(old_url, file.attached_to_name)
-				file.reload()
-			make_private(file)
+			make_url_private(public_url, references.get(public_url, []))
 		except Exception as error:
-			# Old data has many oddities; one file must not stop the migration. The disk is not part
-			# of the transaction, and Frappe only moves a file back on a full rollback, so undo by hand.
+			# Old data has many oddities; one bad file must not stop the migration.
 			frappe.db.rollback(save_point="make_file_private")
-			file.on_rollback()
-			undo_rename(renamed)
-			failed.append(f"{name} ({old_url}): {type(error).__name__}: {error}")
+			failed.append(f"{public_url}: {type(error).__name__}: {error}")
 			continue
 
-		if last_modified:
-			# Frappe stamps the attached document when it changes the file URL.
-			frappe.db.set_value(
-				file.attached_to_doctype, file.attached_to_name, last_modified, update_modified=False
-			)
-
-		file.add_comment("Info", f"{COMMENT_PREFIX}{old_url} -> {file.file_url}")
+		# Approved exception to the no-commit rule: the file is already moved on disk, which no
+		# rollback can undo, so its new URL is saved at once. A killed process cannot leave the
+		# database and the disk out of step.
+		frappe.db.commit()  # nosemgrep
 		converted += 1
 
 	if failed:
@@ -65,104 +52,150 @@ def execute():
 	print(f"make_beneficiary_documents_private: {converted} converted, {len(failed)} failed.")
 
 
-def make_private(file):
-	old_url = file.file_url
-	field = file.attached_to_field
-
-	# Frappe writes the new URL into the attached field. That fails for a table field such as
-	# additional_attachments, so Frappe must not see it. The table rows are updated below.
-	is_table_field = bool(field) and not is_attach_field(file.attached_to_doctype, field)
-	if is_table_field:
-		file.attached_to_field = None
-
-	file.is_private = 1
-	file.save(ignore_permissions=True)
-
-	if is_table_field:
-		frappe.db.set_value("File", file.name, "attached_to_field", field, update_modified=False)
-		repoint_attachment(file.attached_to_doctype, file.attached_to_name, field, old_url, file.file_url)
-
-
-def is_attach_field(doctype, fieldname):
-	df = frappe.get_meta(doctype).get_field(fieldname)
-	return bool(df) and df.fieldtype in ATTACH_FIELDTYPES
-
-
-def repoint_attachment(doctype, name, fieldname, old_url, new_url):
-	"""Replace old_url by new_url in an Attach field, or in the Attach fields of a table's rows."""
-	# A File can still point at a DocType that was deleted since.
-	if not frappe.db.exists("DocType", doctype):
-		return
-
-	df = frappe.get_meta(doctype).get_field(fieldname)
-	if not df:
-		return
-
-	if df.fieldtype in ATTACH_FIELDTYPES:
-		if frappe.db.get_value(doctype, name, fieldname) == old_url:
-			frappe.db.set_value(doctype, name, fieldname, new_url, update_modified=False)
-	elif df.fieldtype == "Table":
-		for column in frappe.get_meta(df.options).get("fields", {"fieldtype": ("in", ATTACH_FIELDTYPES)}):
-			rows = frappe.get_all(
-				df.options,
-				filters={
-					"parent": name,
-					"parenttype": doctype,
-					"parentfield": fieldname,
-					column.fieldname: old_url,
-				},
-				pluck="name",
-			)
-			for row in rows:
-				frappe.db.set_value(df.options, row, column.fieldname, new_url, update_modified=False)
-
-
-def get_disk_path(file_url, folder):
-	return frappe.get_site_path(folder, "files", file_url.rsplit("/", 1)[-1])
-
-
-def is_name_taken_in_private_folder(file_url):
-	return file_url.startswith("/files/") and os.path.exists(get_disk_path(file_url, "private"))
-
-
-def rename_public_file(old_url, document_name):
-	"""Add the document ID to the name of a public file, and repoint everything that used the old name.
-
-	Returns (old path, new path) to undo the rename, or None when the file is missing on disk.
-	"""
-	source = get_disk_path(old_url, "public")
-	if not os.path.exists(source):
-		return None  # The conversion reports it.
-
-	stem, extension = os.path.splitext(old_url.rsplit("/", 1)[-1])
-	new_url = get_free_url(f"{stem} - {document_name}" if document_name else stem, extension)
-
-	for file in frappe.get_all(
+def make_url_private(public_url, references):
+	source = get_public_path(public_url)
+	files = frappe.get_all(
 		"File",
-		filters={"file_url": old_url, "is_private": 0},
-		fields=["name", "attached_to_doctype", "attached_to_name", "attached_to_field"],
-	):
-		frappe.db.set_value("File", file.name, "file_url", new_url, update_modified=False)
-		if file.attached_to_name and file.attached_to_field:
-			# The document keeps its modified date.
-			repoint_attachment(file.attached_to_doctype, file.attached_to_name, file.attached_to_field, old_url, new_url)
+		filters={"file_url": public_url},
+		fields=["name", "attached_to_doctype", "attached_to_name", "thumbnail_url"],
+	)
+	document_files = [file for file in files if file.attached_to_doctype in DOCUMENT_DOCTYPES]
+	# A record outside the beneficiary documents, such as a donation image, keeps the public file.
+	is_shared = len(document_files) < len(files)
+	owner = (document_files[0].attached_to_name if document_files else references[0][1]) or "document"
+	private_url = get_free_private_url(public_url, owner)
 
-	target = get_disk_path(new_url, "public")
-	os.rename(source, target)
-	return source, target
+	for file in document_files:
+		frappe.db.set_value("File", file.name, {"file_url": private_url, "is_private": 1})
+		add_patch_comment(file.name, f"{COMMENT_PREFIX}{public_url} -> {private_url}")
+
+	for doctype, name, fieldname in references:
+		frappe.db.set_value(doctype, name, fieldname, private_url, update_modified=False)
+
+	transfers = DiskTransfers()
+	try:
+		transfers.transfer(source, get_private_path(private_url), copy=is_shared)
+		make_thumbnails_private(document_files, owner, is_shared, transfers)
+	except Exception:
+		transfers.undo()
+		raise
 
 
-def undo_rename(renamed):
-	if renamed and os.path.exists(renamed[1]):
-		os.rename(renamed[1], renamed[0])
+def make_thumbnails_private(document_files, owner, is_shared, transfers):
+	for thumbnail_url in {file.thumbnail_url for file in document_files if is_public_url(file.thumbnail_url)}:
+		try:
+			source = get_public_path(thumbnail_url)
+		except FileNotFoundError:
+			continue  # Nothing on disk to expose.
+
+		private_url = get_free_private_url(thumbnail_url, owner)
+		transfers.transfer(source, get_private_path(private_url), copy=is_shared)
+		for file in document_files:
+			if file.thumbnail_url == thumbnail_url:
+				frappe.db.set_value("File", file.name, "thumbnail_url", private_url, update_modified=False)
 
 
-def get_free_url(base, extension):
-	"""The first of 'base.ext', 'base (2).ext', 'base (3).ext' that is free in both folders."""
-	number = 1
-	while True:
-		name = f"{base}{extension}" if number == 1 else f"{base} ({number}){extension}"
-		url = f"/files/{name}"
-		if not any(os.path.exists(get_disk_path(url, folder)) for folder in ("public", "private")):
+def get_file_urls():
+	return {
+		file.file_url
+		for file in frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": ["in", DOCUMENT_DOCTYPES], "file_url": ["like", "/files/%"]},
+			fields=["file_url"],
+		)
+	}
+
+
+def get_field_references():
+	"""Map each public URL to the (doctype, name, fieldname) of every Attach field that holds it.
+
+	Covers fields that have no File record of their own, and the rows of the additional documents table.
+	"""
+	references = defaultdict(list)
+	for doctype in DOCUMENT_DOCTYPES:
+		for df in frappe.get_meta(doctype).get("fields", {"fieldtype": ("in", ATTACH_FIELDTYPES)}):
+			for row in frappe.get_all(
+				doctype, filters={df.fieldname: ["like", "/files/%"]}, fields=["name", df.fieldname]
+			):
+				references[row[df.fieldname]].append((doctype, row.name, df.fieldname))
+	return references
+
+
+def get_free_private_url(public_url, owner):
+	"""The same name in the private folder, else 'name - <document ID>', else 'name - <document ID> (2)'."""
+	directory, filename = os.path.split(public_url.removeprefix("/files/"))
+	stem, extension = os.path.splitext(filename)
+	names = [filename] + [
+		f"{stem} - {owner}{extension}" if number == 1 else f"{stem} - {owner} ({number}){extension}"
+		for number in range(1, 1000)
+	]
+	for name in names:
+		url = "/private/files/" + "/".join(part for part in (directory, name) if part)
+		# Also free in the database: a record whose file is missing must not get another file's content.
+		if not os.path.exists(get_private_path(url)) and not frappe.db.exists("File", {"file_url": url}):
 			return url
-		number += 1
+
+	raise FileExistsError(f"No free private name for {public_url}")
+
+
+def get_public_path(public_url):
+	relative = public_url.removeprefix("/files/")
+	for candidate in dict.fromkeys((relative, unquote(relative))):
+		path = get_site_files_path("public", candidate)
+		if os.path.exists(path):
+			return path
+	raise FileNotFoundError(f"Cannot find {public_url} on disk")
+
+
+def get_private_path(private_url):
+	return get_site_files_path("private", private_url.removeprefix("/private/files/"))
+
+
+def get_site_files_path(folder, relative):
+	base = os.path.realpath(frappe.get_site_path(folder, "files"))
+	path = os.path.realpath(os.path.join(base, relative))
+	if not path.startswith(base + os.sep):
+		raise ValueError(f"{relative} is outside the {folder} files folder")
+	return path
+
+
+def is_public_url(url):
+	return bool(url) and url.startswith("/files/")
+
+
+def add_patch_comment(file_name, content):
+	# System record written by the patch, not by a user.
+	frappe.get_doc(
+		{
+			"doctype": "Comment",
+			"comment_type": "Info",
+			"reference_doctype": "File",
+			"reference_name": file_name,
+			"content": content,
+		}
+	).insert(ignore_permissions=True)
+
+
+class DiskTransfers:
+	"""Moves or copies files, and puts them back when a later step fails."""
+
+	def __init__(self):
+		self.done = []
+
+	def transfer(self, source, target, copy):
+		if os.path.exists(target):
+			raise FileExistsError(f"{target} already exists")
+
+		os.makedirs(os.path.dirname(target), exist_ok=True)
+		if copy:
+			shutil.copy2(source, target)
+		else:
+			shutil.move(source, target)
+		self.done.append((source, target, copy))
+
+	def undo(self):
+		for source, target, copy in reversed(self.done):
+			if copy:
+				os.remove(target)
+			else:
+				shutil.move(target, source)
