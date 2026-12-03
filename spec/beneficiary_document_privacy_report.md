@@ -4,10 +4,10 @@
 We need to see exactly what it changed, and which files it could not change.
 
 **Report name:** `Beneficiary Document Privacy`
-**Type:** Script Report (Python + JS), module `Afif`, ref doctype `File`
+**Type:** Script Report (Python + JS), module `Afif`, ref doctype `Beneficiaries Registration`
 **Location:** `afif/afif/report/beneficiary_document_privacy/`
-**Roles:** System Manager only (the files are beneficiary documents).
-**Link columns:** open the linked document in a new browser tab.
+**Roles:** System Manager and Supervisor.
+**Permission:** Frappe needs the `report` permission on the ref doctype. Supervisors have none on `File`, and a File grant would expose every file. So the ref doctype is `Beneficiaries Registration`, and its Supervisor permission row gets `report`. The Administrator user always has access. Another System Manager also needs the Supervisor role.
 
 ---
 
@@ -54,7 +54,8 @@ Summary above the table: totals by Result.
   to find them. Their old URL is the same file name under `/files/`.
 - The report does not show registration status changes. Use the Version log for that. The status column only shows the current value.
 
-## 6. Open questions
+## 6. Decisions
 
-1. System Manager only, or also Supervisor?
-2. Is a Comment on each File fine for the log, or do you prefer a log DocType (heavier)?
+1. Roles: System Manager and Supervisor.
+2. The log is a Comment on each File.
+3. The report ships in the same PR as the patch.
