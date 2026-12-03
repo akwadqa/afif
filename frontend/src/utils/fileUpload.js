@@ -24,3 +24,8 @@ export async function uploadFile(file, fields) {
   const data = await res.json()
   return data.message.file_url
 }
+
+/** Documents of a beneficiary are never served publicly. */
+export function uploadPrivateFile(file, fields = {}) {
+  return uploadFile(file, { ...fields, is_private: '1' })
+}
