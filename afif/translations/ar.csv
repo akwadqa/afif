@@ -1,0 +1,7 @@
+"The approval failed. Sanadi could not complete {0}: {1} The registration was not approved and keeps its current status. Once the problem is fixed, approve it again.",فشلت الموافقة. لم يتمكن سندي من إتمام {0}: {1} لم تتم الموافقة على التسجيل وهو يبقى في حالته الحالية. بعد حل المشكلة، وافق عليه مرة أخرى.
+A beneficiary with the same ID number already exists in Sanadi.,يوجد مستفيد بنفس رقم الهوية في سندي.
+Sanadi Registration Failed,فشل التسجيل في سندي
+authentication,المصادقة
+token validation,التحقق من رمز الدخول
+beneficiary registration,تسجيل المستفيد
+Sanadi did not return a token,لم يرجع سندي رمز الدخول

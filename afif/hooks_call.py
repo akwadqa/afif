@@ -59,6 +59,53 @@ def get_sanadi_integration_settings():
         frappe.throw("Sanadi Integration Settings not available for current user.")
 
 
+class SanadiRegistrationError(frappe.ValidationError):
+    pass
+
+
+SANADI_ERROR_MESSAGES = {
+    "BENEIFICARY_ALREADY_EXISTING": "A beneficiary with the same ID number already exists in Sanadi.",
+}
+
+
+def throw_sanadi_error(step, reason):
+    frappe.throw(
+        _("The approval failed. Sanadi could not complete {0}: {1} The registration was not approved and keeps its current status. Once the problem is fixed, approve it again.").format(
+            _(step), frappe.utils.escape_html(str(reason))
+        ),
+        SanadiRegistrationError,
+        title=_("Sanadi Registration Failed"),
+    )
+
+
+def get_sanadi_failure_reason(response):
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+
+    if isinstance(body, dict):
+        result = body.get("rs")
+        code = result.get("first") if isinstance(result, dict) else None
+        if isinstance(code, str) and code in SANADI_ERROR_MESSAGES:
+            return f"{_(SANADI_ERROR_MESSAGES[code])} ({code})"
+
+        reason = body.get("ms") or body.get("message") or body.get("error") or code
+        if reason:
+            return reason
+        if body:
+            return str(body)[:300]
+
+    return f"HTTP {response.status_code}"
+
+
+def post_to_sanadi(step, **kwargs):
+    try:
+        return requests.post(verify=False, **kwargs)
+    except requests.RequestException as e:
+        throw_sanadi_error(step, e)
+
+
 def set_new_user_role_and_lang(doc, method):
     if doc.name != "Administrator":
         doc.role_profile_name = "Beneficiary New Registration"
@@ -288,7 +335,11 @@ def create_new_beneficiary(doc, method):
 
         # set registration_acceptance_date
         frappe.db.set_value("Beneficiaries Registration", doc.name, "registration_acceptance_date", now_datetime())
-        
+
+        # Editing an Accepted registration must not call Sanadi again, or fail when Sanadi is down.
+        if not doc.has_value_changed("workflow_state"):
+            return
+
         # Get Sanadi Integration Settings
         BASE_URL, QID, USER_NAME, PASSWORD = get_sanadi_integration_settings()
 
@@ -304,21 +355,25 @@ def create_new_beneficiary(doc, method):
             "lang": "EN"
         }
 
-        response_auth = requests.post(url=url, data=json.dumps(body), headers=headers, verify=False)
+        response_auth = post_to_sanadi("authentication", url=url, data=json.dumps(body), headers=headers)
 
         if response_auth.status_code == 200:
             msg = f"Authentication response success: {response_auth.json()}"
             frappe.log_error("authentication response", msg)
+
+            token = (response_auth.json().get("rs") or {}).get("token")
+            if not token:
+                throw_sanadi_error("authentication", _("Sanadi did not return a token"))
 
             # Validate Token
             url = f"{BASE_URL}eservices/api/v2/sanadi/auth/validate-token"
             headers = {
                 "Accept": "application/json",
                 "Content-Type": "application/json",
-                "Authorization": response_auth.json().get('rs').get('token')
+                "Authorization": token
             }
 
-            response_val = requests.post(url=url, headers=headers, verify=False)
+            response_val = post_to_sanadi("token validation", url=url, headers=headers)
 
             if response_val.status_code == 200:
                 msg = f"Validate response success: {response_val.json()}"
@@ -328,7 +383,7 @@ def create_new_beneficiary(doc, method):
                 url = f"{BASE_URL}eservices/api/v2/sanadi/aids/beneficiary?with-check=false"
                 headers = {
                     "Content-Type": "application/json",
-                    "Authorization": response_auth.json().get('rs').get('token')
+                    "Authorization": token
                 }
 
                 nationality = frappe.get_value("Country", doc.ben_nationality, "sanadi_code")
@@ -422,29 +477,33 @@ def create_new_beneficiary(doc, method):
                     url = f"{BASE_URL}eservices/api/v2/sanadi/aids/beneficiary"
                     # body.update({"id": None})
                 
-                response_ben = requests.post(url=url, headers=headers, data=json.dumps(body), verify=False)
+                response_ben = post_to_sanadi("beneficiary registration", url=url, headers=headers, data=json.dumps(body))
                 
                 if response_ben.status_code == 200:
                     msg = f"Beneficiary response success: {response_ben.json()}"
 
-                    if not doc.ben_id and response_ben.json().get('rs').get('first') == 'SAVED':
-                        ben_id = response_ben.json().get('rs').get('second').get('id')
-                        # No commit here: a scholarship approval accepts the registration and approves its
-                        # request in one transaction, so a later failure must roll both back.
-                        frappe.db.set_value("Beneficiaries Registration", doc.name, "ben_id", ben_id)
+                    if response_ben.json().get('rs', {}).get('first') != 'SAVED':
+                        throw_sanadi_error("beneficiary registration", get_sanadi_failure_reason(response_ben))
+
+                    ben_id = response_ben.json().get('rs').get('second').get('id')
+                    # No commit here: a scholarship approval accepts the registration and approves its
+                    # request in one transaction, so a later failure must roll both back.
+                    frappe.db.set_value("Beneficiaries Registration", doc.name, "ben_id", ben_id)
 
                 else:
-                    msg = f"Beneficiary response fail: {response_ben.json()}"
-                    frappe.log_error("beneficiary response", msg)
-                    frappe.throw("Beneficiary registration failed.")
+                    reason = get_sanadi_failure_reason(response_ben)
+                    frappe.log_error("beneficiary response", f"Beneficiary response fail: {reason}")
+                    throw_sanadi_error("beneficiary registration", reason)
                 
             else:
-                msg = f"Validate response fail: {response_val.json()}"
-                frappe.log_error("validate response", msg)
+                reason = get_sanadi_failure_reason(response_val)
+                frappe.log_error("validate response", f"Validate response fail: {reason}")
+                throw_sanadi_error("token validation", reason)
 
         else:
-            msg = f"Authentication response fail: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
+            reason = get_sanadi_failure_reason(response_auth)
+            frappe.log_error("authentication response", f"Authentication response fail: {reason}")
+            throw_sanadi_error("authentication", reason)
     
     
     elif doc.workflow_state == "Not Accepted":
