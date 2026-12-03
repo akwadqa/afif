@@ -210,8 +210,22 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(frappe.db.count("Comment", {"reference_doctype": "File", "reference_name": file.name}), 1)
 
 
+def remove_test_files(*prefixes):
+	"""Database changes roll back after each test but files on disk stay, so remove them by name."""
+	for folder in ("public", "private"):
+		directory = frappe.get_site_path(folder, "files")
+		for name in os.listdir(directory):
+			if name.startswith(prefixes):
+				os.remove(os.path.join(directory, name))
+
+
 def limit_patch_to_test_files(test_case):
-	"""Make the patch see only files named patch-test-*, so the tests never touch real files on the site."""
+	"""Make the patch see only files named patch-test-*, so the tests never touch real files on the site.
+
+	Also starts and ends each test with no patch-test-* files on disk.
+	"""
+	remove_test_files("patch-test-")
+	test_case.addCleanup(remove_test_files, "patch-test-")
 	module = "afif.patches.make_beneficiary_documents_private"
 	get_file_urls = frappe.get_attr(f"{module}.get_file_urls")
 	get_field_references = frappe.get_attr(f"{module}.get_field_references")
