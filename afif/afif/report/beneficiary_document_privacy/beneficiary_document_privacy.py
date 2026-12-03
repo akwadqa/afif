@@ -2,11 +2,12 @@
 # For license information, please see license.txt
 
 import os
+import re
 
 import frappe
 from frappe import _
 
-from afif.patches.make_beneficiary_documents_private import COMMENT_PREFIX, DOCUMENT_DOCTYPES
+from afif.patches.make_beneficiary_documents_private import COMMENT_ARROW, COMMENT_PREFIX, DOCUMENT_DOCTYPES
 
 CONVERTED = "Converted by patch"
 STILL_PUBLIC = "Still public"
@@ -34,7 +35,7 @@ def get_rows(filters):
 		if filters.result and file.result != filters.result:
 			continue
 
-		file.old_url = comment.split(" -> ")[0] if comment else None
+		file.old_url = get_old_url(comment)
 		file.disk = get_disk_status(file)
 		rows.append(file)
 	return rows
@@ -72,7 +73,7 @@ def get_files(filters):
 
 
 def get_patch_comments():
-	"""Map each File to the 'old -> new' text of its patch comment."""
+	"""Map each File to the 'old → new' text of its patch comment."""
 	comments = frappe.get_all(
 		"Comment",
 		filters={
@@ -84,6 +85,13 @@ def get_patch_comments():
 		order_by="creation asc",
 	)
 	return {comment.reference_name: comment.content.removeprefix(COMMENT_PREFIX) for comment in comments}
+
+
+def get_old_url(comment):
+	if not comment:
+		return None
+	# Comments from the first version of the patch used "->", which Frappe stored escaped.
+	return re.split(rf"{re.escape(COMMENT_ARROW)}| -&gt; | -> ", comment, maxsplit=1)[0]
 
 
 def get_result(file, comment):

@@ -39,7 +39,8 @@ class TestBeneficiaryDocumentPrivacyReport(IntegrationTestCase):
 		row = self.get_row(file)
 
 		self.assertEqual((row.result, row.disk), ("Still public", "Found"))
-		self.assertEqual(row.registration_status, "New Registration")
+		status = frappe.db.get_value("Beneficiaries Registration", self.registration, "workflow_state")
+		self.assertEqual(row.registration_status, status)
 
 	def test_a_file_converted_by_the_patch_shows_its_old_url(self):
 		file = self.make_file("patch-test-report-converted.txt", is_private=0)

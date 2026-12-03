@@ -7,7 +7,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import get_datetime
 
 from afif.api.test_scholarship import make_beneficiary_user, make_registration
-from afif.patches.make_beneficiary_documents_private import COMMENT_PREFIX, execute
+from afif.patches.make_beneficiary_documents_private import COMMENT_ARROW, COMMENT_PREFIX, execute
 
 OLD_MODIFIED = "2024-01-02 03:04:05"
 
@@ -62,7 +62,7 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(self.read(file.file_url), b"content of patch-test-qid.txt")
 		self.assertFalse(os.path.exists(frappe.get_site_path("public", "files", "patch-test-qid.txt")))
 		comment = frappe.db.get_value("Comment", {"reference_doctype": "File", "reference_name": file.name}, "content")
-		self.assertEqual(comment, f"{COMMENT_PREFIX}{old_url} -> {file.file_url}")
+		self.assertEqual(comment, f"{COMMENT_PREFIX}{old_url}{COMMENT_ARROW}{file.file_url}")
 
 	def test_the_document_keeps_its_modified_date(self):
 		self.put_in_field(self.make_file("patch-test-modified.txt"), "passport")
@@ -123,19 +123,19 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(self.read(public.file_url), b"public copy")
 		self.assertEqual(self.read(taken.file_url), b"private copy")
 
-	def test_a_file_shared_with_another_doctype_is_copied(self):
-		document = self.make_file("patch-test-donation.txt")
-		donation_file = frappe.get_doc(
-			{"doctype": "File", "file_url": document.file_url, "attached_to_doctype": "Donation Project"}
-		).insert(ignore_permissions=True)
+	def test_a_file_another_record_still_uses_is_copied(self):
+		document = self.make_file("patch-test-shared-other.txt")
+		# Not a beneficiary document, for example a donation image that has the same file.
+		other = frappe.get_doc({"doctype": "File", "file_url": document.file_url}).insert(ignore_permissions=True)
 
 		execute()
 
 		document.reload()
-		donation_file.reload()
+		other.reload()
 		self.assertEqual(document.is_private, 1)
-		self.assertEqual((donation_file.is_private, donation_file.file_url), (0, "/files/patch-test-donation.txt"))
-		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-donation.txt")))
+		self.assertEqual((other.is_private, other.file_url), (0, "/files/patch-test-shared-other.txt"))
+		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-shared-other.txt")))
+		self.assertTrue(os.path.exists(frappe.get_site_path(document.file_url.lstrip("/"))))
 
 	def test_a_public_thumbnail_is_moved_with_its_file(self):
 		file = self.make_file("patch-test-image.txt")

@@ -8,8 +8,10 @@ import frappe
 
 DOCUMENT_DOCTYPES = ("Beneficiaries Registration", "Beneficiary Request", "Beneficiary Additional Document")
 ATTACH_FIELDTYPES = ("Attach", "Attach Image")
-# The report reads this comment to show what the patch changed.
+# The report reads this comment to show what the patch changed. Frappe escapes ">" in comments,
+# so the arrow is a character that survives.
 COMMENT_PREFIX = "Made private by patch: "
+COMMENT_ARROW = " → "
 
 
 def execute():
@@ -67,7 +69,7 @@ def make_url_private(public_url, references):
 
 	for file in document_files:
 		frappe.db.set_value("File", file.name, {"file_url": private_url, "is_private": 1})
-		add_patch_comment(file.name, f"{COMMENT_PREFIX}{public_url} -> {private_url}")
+		add_patch_comment(file.name, f"{COMMENT_PREFIX}{public_url}{COMMENT_ARROW}{private_url}")
 
 	for doctype, name, fieldname in references:
 		frappe.db.set_value(doctype, name, fieldname, private_url, update_modified=False)
