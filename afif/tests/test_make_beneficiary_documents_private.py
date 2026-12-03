@@ -1,5 +1,7 @@
+import csv
 import os
 import shutil
+import tempfile
 from unittest.mock import patch
 
 import frappe
@@ -209,6 +211,49 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(file.file_url, url)
 		self.assertEqual(frappe.db.count("Comment", {"reference_doctype": "File", "reference_name": file.name}), 1)
 
+	def test_a_dry_run_changes_nothing_and_logs_what_it_would_change(self):
+		file = self.make_file("patch-test-dry.txt")
+		self.put_in_field(file, "qid")
+
+		rows = read_log(execute(dry_run=True))
+
+		file.reload()
+		self.assertEqual((file.is_private, file.file_url), (0, "/files/patch-test-dry.txt"))
+		self.assertEqual(self.get_field("qid"), "/files/patch-test-dry.txt")
+		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-dry.txt")))
+		self.assertFalse(frappe.db.exists("Comment", {"reference_doctype": "File", "reference_name": file.name}))
+		self.assertIn(
+			("would change", "Beneficiaries Registration", self.registration, "qid", "/files/patch-test-dry.txt", "/private/files/patch-test-dry.txt"),
+			rows,
+		)
+
+	def test_the_log_lists_every_change(self):
+		file = self.make_file("patch-test-log.txt")
+		self.put_in_field(file, "qid")
+		old, new = "/files/patch-test-log.txt", "/private/files/patch-test-log.txt"
+
+		rows = read_log(execute())
+
+		self.assertIn(("changed", "File", file.name, "file_url", old, new), rows)
+		self.assertIn(("changed", "Beneficiaries Registration", self.registration, "qid", old, new), rows)
+		self.assertIn(("changed", "Disk", "move", "", old, new), rows)
+
+	def test_the_log_lists_a_failure_with_its_reason(self):
+		file = self.make_file("patch-test-log-missing.txt")
+		os.remove(frappe.get_site_path("public", "files", "patch-test-log-missing.txt"))
+
+		with open(execute(), encoding="utf-8-sig") as handle:
+			failures = [row for row in csv.DictReader(handle) if row["result"] == "failed"]
+
+		failure = next(row for row in failures if row["old_value"] == file.file_url)
+		self.assertTrue(failure["error"].startswith("FileNotFoundError"))
+
+
+def read_log(path):
+	"""The log rows without the error column, for easy comparison."""
+	with open(path, encoding="utf-8-sig") as handle:
+		return [tuple(row[:6]) for row in list(csv.reader(handle))[1:]]
+
 
 def remove_test_files(*prefixes):
 	"""Database changes roll back after each test but files on disk stay, so remove them by name."""
@@ -226,6 +271,8 @@ def limit_patch_to_test_files(test_case):
 	"""
 	remove_test_files("patch-test-")
 	test_case.addCleanup(remove_test_files, "patch-test-")
+	log_folder = tempfile.mkdtemp()
+	test_case.addCleanup(shutil.rmtree, log_folder, True)
 	module = "afif.patches.make_beneficiary_documents_private"
 	get_file_urls = frappe.get_attr(f"{module}.get_file_urls")
 	get_field_references = frappe.get_attr(f"{module}.get_field_references")
@@ -241,6 +288,7 @@ def limit_patch_to_test_files(test_case):
 		),
 		# The patch commits after each file; the test must stay inside its own transaction.
 		patch("frappe.db.commit"),
+		patch(f"{module}.get_log_folder", lambda: log_folder),
 	):
 		patcher.start()
 		test_case.addCleanup(patcher.stop)

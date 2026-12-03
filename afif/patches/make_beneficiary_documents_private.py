@@ -1,10 +1,11 @@
+import csv
 import os
 import shutil
 from collections import defaultdict
-from itertools import count
 from urllib.parse import unquote
 
 import frappe
+from frappe.utils import now_datetime
 
 DOCUMENT_DOCTYPES = ("Beneficiaries Registration", "Beneficiary Request", "Beneficiary Additional Document")
 ATTACH_FIELDTYPES = ("Attach", "Attach Image")
@@ -14,8 +15,8 @@ COMMENT_PREFIX = "Made private by patch: "
 COMMENT_ARROW = " → "
 
 
-def execute():
-	"""Make the public documents of beneficiaries private.
+def execute(dry_run=False):
+	"""Make the public documents of beneficiaries private, and return the path of the change log.
 
 	Works per physical file and does not use File.save: Frappe's save also rewrites every File with the
 	same content, and writes the new URL into the attached field without checking what it holds.
@@ -26,75 +27,150 @@ def execute():
 	  DocType, such as a donation image, still uses the public file;
 	- a name already taken in the private folder gets the document ID added: 'scan - SA-1234-2024.png'.
 	A file that fails (missing on disk, or any other error) is left exactly as it was and reported.
-	The patch is safe to run again.
+	Every change, or with dry_run every change it would make, is written to a CSV log in
+	sites/<site>/private/patch_logs. The patch is safe to run again.
 	"""
 	references = get_field_references()
 	urls = sorted(get_file_urls() | set(references))
 	converted, failed = 0, []
 
-	for public_url in urls:
-		frappe.db.savepoint("make_file_private")
-		try:
-			make_url_private(public_url, references.get(public_url, []))
-		except Exception as error:
-			# Old data has many oddities; one bad file must not stop the migration.
-			frappe.db.rollback(save_point="make_file_private")
-			failed.append(f"{public_url}: {type(error).__name__}: {error}")
-			continue
+	with ChangeLog(dry_run) as log:
+		for public_url in urls:
+			frappe.db.savepoint("make_file_private")
+			try:
+				conversion = UrlConversion(public_url, references.get(public_url, []))
+				if not dry_run:
+					conversion.apply()
+			except Exception as error:
+				# Old data has many oddities; one bad file must not stop the migration.
+				frappe.db.rollback(save_point="make_file_private")
+				failed.append(f"{public_url}: {type(error).__name__}: {error}")
+				log.add_failure(public_url, error)
+				continue
 
-		# Approved exception to the no-commit rule: the file is already moved on disk, which no
-		# rollback can undo, so its new URL is saved at once. A killed process cannot leave the
-		# database and the disk out of step.
-		frappe.db.commit()  # nosemgrep
-		converted += 1
+			if not dry_run:
+				# Approved exception to the no-commit rule: the file is already moved on disk, which no
+				# rollback can undo, so its new URL is saved at once. A killed process cannot leave the
+				# database and the disk out of step.
+				frappe.db.commit()  # nosemgrep
+			log.add_changes(conversion.changes)
+			converted += 1
 
-	if failed:
+	if failed and not dry_run:
 		frappe.log_error(title="make_beneficiary_documents_private", message="\n".join(failed))
 
-	print(f"make_beneficiary_documents_private: {converted} converted, {len(failed)} failed.")
+	result = "would be converted" if dry_run else "converted"
+	print(f"make_beneficiary_documents_private: {converted} {result}, {len(failed)} failed. Log: {log.path}")
+	return log.path
 
 
-def make_url_private(public_url, references):
-	source = get_public_path(public_url)
-	files = frappe.get_all(
-		"File",
-		filters={"file_url": public_url},
-		fields=["name", "attached_to_doctype", "attached_to_name", "thumbnail_url"],
-	)
-	document_files = [file for file in files if file.attached_to_doctype in DOCUMENT_DOCTYPES]
-	# A record outside the beneficiary documents, such as a donation image, keeps the public file.
-	is_shared = len(document_files) < len(files)
-	owner = (document_files[0].attached_to_name if document_files else references[0][1]) or "document"
-	private_url = get_free_private_url(public_url, owner)
+class UrlConversion:
+	"""What making one public URL private changes, worked out before anything is changed."""
 
-	for file in document_files:
-		frappe.db.set_value("File", file.name, {"file_url": private_url, "is_private": 1})
-		add_patch_comment(file.name, f"{COMMENT_PREFIX}{public_url}{COMMENT_ARROW}{private_url}")
+	def __init__(self, public_url, references):
+		self.public_url = public_url
+		self.references = references
+		self.source = get_public_path(public_url)
 
-	for doctype, name, fieldname in references:
-		frappe.db.set_value(doctype, name, fieldname, private_url, update_modified=False)
+		files = frappe.get_all(
+			"File",
+			filters={"file_url": public_url},
+			fields=["name", "attached_to_doctype", "attached_to_name", "thumbnail_url"],
+		)
+		self.document_files = [file for file in files if file.attached_to_doctype in DOCUMENT_DOCTYPES]
+		# A record outside the beneficiary documents, such as a donation image, keeps the public file.
+		self.is_shared = len(self.document_files) < len(files)
 
-	transfers = DiskTransfers()
-	try:
-		transfers.transfer(source, get_private_path(private_url), copy=is_shared)
-		make_thumbnails_private(document_files, owner, is_shared, transfers)
-	except Exception:
-		transfers.undo()
-		raise
+		owner = (self.document_files[0].attached_to_name if self.document_files else references[0][1]) or "document"
+		self.private_url = get_free_private_url(public_url, owner)
+		self.thumbnails = self.get_thumbnails(owner)
 
+	def get_thumbnails(self, owner):
+		"""(public URL, path on disk, private URL) of each public thumbnail that exists on disk."""
+		thumbnails = []
+		for thumbnail_url in {file.thumbnail_url for file in self.document_files if is_public_url(file.thumbnail_url)}:
+			try:
+				source = get_public_path(thumbnail_url)
+			except FileNotFoundError:
+				continue  # Nothing on disk to expose.
+			thumbnails.append((thumbnail_url, source, get_free_private_url(thumbnail_url, owner)))
+		return thumbnails
 
-def make_thumbnails_private(document_files, owner, is_shared, transfers):
-	for thumbnail_url in {file.thumbnail_url for file in document_files if is_public_url(file.thumbnail_url)}:
+	@property
+	def changes(self):
+		"""(doctype, name, field, old value, new value) of every change, for the log."""
+		disk_action = "copy" if self.is_shared else "move"
+		rows = [("File", file.name, "file_url", self.public_url, self.private_url) for file in self.document_files]
+		rows += [(doctype, name, field, self.public_url, self.private_url) for doctype, name, field in self.references]
+		rows.append(("Disk", disk_action, "", self.public_url, self.private_url))
+		for thumbnail_url, _source, private_url in self.thumbnails:
+			rows += [
+				("File", file.name, "thumbnail_url", thumbnail_url, private_url)
+				for file in self.document_files
+				if file.thumbnail_url == thumbnail_url
+			]
+			rows.append(("Disk", disk_action, "", thumbnail_url, private_url))
+		return rows
+
+	def apply(self):
+		for file in self.document_files:
+			frappe.db.set_value("File", file.name, {"file_url": self.private_url, "is_private": 1})
+			add_patch_comment(file.name, f"{COMMENT_PREFIX}{self.public_url}{COMMENT_ARROW}{self.private_url}")
+
+		for doctype, name, fieldname in self.references:
+			frappe.db.set_value(doctype, name, fieldname, self.private_url, update_modified=False)
+
+		for thumbnail_url, _source, private_url in self.thumbnails:
+			for file in self.document_files:
+				if file.thumbnail_url == thumbnail_url:
+					frappe.db.set_value("File", file.name, "thumbnail_url", private_url, update_modified=False)
+
+		transfers = DiskTransfers()
 		try:
-			source = get_public_path(thumbnail_url)
-		except FileNotFoundError:
-			continue  # Nothing on disk to expose.
+			transfers.transfer(self.source, get_private_path(self.private_url), copy=self.is_shared)
+			for _thumbnail_url, source, private_url in self.thumbnails:
+				transfers.transfer(source, get_private_path(private_url), copy=self.is_shared)
+		except Exception:
+			transfers.undo()
+			raise
 
-		private_url = get_free_private_url(thumbnail_url, owner)
-		transfers.transfer(source, get_private_path(private_url), copy=is_shared)
-		for file in document_files:
-			if file.thumbnail_url == thumbnail_url:
-				frappe.db.set_value("File", file.name, "thumbnail_url", private_url, update_modified=False)
+
+class ChangeLog:
+	"""CSV of every change, written as it happens so it survives a stopped run."""
+
+	COLUMNS = ("result", "doctype", "name", "field", "old_value", "new_value", "error")
+
+	def __init__(self, dry_run):
+		self.result = "would change" if dry_run else "changed"
+		suffix = "-dry-run" if dry_run else ""
+		self.path = os.path.join(
+			get_log_folder(), f"make_beneficiary_documents_private-{now_datetime():%Y%m%d-%H%M%S}{suffix}.csv"
+		)
+
+	def __enter__(self):
+		os.makedirs(os.path.dirname(self.path), exist_ok=True)
+		# utf-8-sig so Excel shows Arabic file names correctly.
+		self.handle = open(self.path, "w", newline="", encoding="utf-8-sig")
+		self.writer = csv.writer(self.handle)
+		self.writer.writerow(self.COLUMNS)
+		return self
+
+	def __exit__(self, *exc_info):
+		self.handle.close()
+
+	def add_changes(self, rows):
+		for row in rows:
+			self.writer.writerow((self.result, *row, ""))
+		self.handle.flush()
+
+	def add_failure(self, public_url, error):
+		self.writer.writerow(("failed", "", "", "", public_url, "", f"{type(error).__name__}: {error}"))
+		self.handle.flush()
+
+
+def get_log_folder():
+	# Outside the files folders, so the web server never serves it.
+	return frappe.get_site_path("private", "patch_logs")
 
 
 def get_file_urls():
