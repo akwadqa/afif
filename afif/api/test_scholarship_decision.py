@@ -7,10 +7,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import random_string
 
 from afif.afif.doctype.beneficiaries_registration.beneficiaries_registration import ScholarshipDecisionError
-from afif.afif.doctype.beneficiary_request.beneficiary_request import (
-    SCHOLARSHIP_REQUEST_ATTACHMENT_FIELDS,
-    ScholarshipCascadeError,
-)
+from afif.afif.doctype.beneficiary_request.beneficiary_request import SCHOLARSHIP_REQUEST_ATTACHMENT_FIELDS
 from afif.api.scholarship import submit_scholarship_application
 from afif.api.test_scholarship import (
     accept_registration,
@@ -21,7 +18,12 @@ from afif.api.test_scholarship import (
     make_request_data,
     upload_unattached_file,
 )
-from afif.hooks_call import UnmappedAidLookupError, get_aid_lookup_parent_id, new_aid_request
+from afif.hooks_call import (
+    SanadiRegistrationError,
+    UnmappedAidLookupError,
+    get_aid_lookup_parent_id,
+    new_aid_request,
+)
 
 # Other Educational Assistance, used for Scholarship until Sanadi has its own code (plan OQ6).
 SCHOLARSHIP_AID_LOOKUP_ID = 1001050
@@ -137,10 +139,8 @@ class TestScholarshipSupervisorDecision(ScholarshipDecisionTestCase):
 
     def test_sanadi_failure_while_accepting_changes_neither_document(self):
         cases = {
-            # create_new_beneficiary throws on this one
-            "beneficiary call fails": ("aids/beneficiary", frappe.ValidationError),
-            # create_new_beneficiary only logs this one and leaves ben_id empty
-            "authentication fails": ("auth/integration/login", ScholarshipCascadeError),
+            "beneficiary call fails": ("aids/beneficiary", SanadiRegistrationError),
+            "authentication fails": ("auth/integration/login", SanadiRegistrationError),
         }
         for case, (failing_endpoint, error) in cases.items():
             with self.subTest(case):
