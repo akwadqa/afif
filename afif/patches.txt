@@ -9,3 +9,4 @@ afif.patches.set_donation_program_slugs
 afif.patches.set_donation_project_slugs
 afif.patches.allow_supervisors_to_restrict_accounts
 afif.patches.backfill_donation_arabic_content
+afif.patches.make_beneficiary_documents_private
