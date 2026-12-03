@@ -4,7 +4,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from afif.api.test_scholarship import make_beneficiary_user, make_registration
-from afif.patches.make_beneficiary_documents_private import execute
+from afif.patches.make_beneficiary_documents_private import COMMENT_PREFIX, execute
 
 
 class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
@@ -28,7 +28,8 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 
 	def test_public_documents_become_private(self):
 		file = self.make_public_file("patch-test-document.txt")
-		self.assertTrue(file.file_url.startswith("/files/"))
+		old_url = file.file_url
+		self.assertTrue(old_url.startswith("/files/"))
 
 		execute()
 
@@ -36,6 +37,12 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(file.is_private, 1)
 		self.assertTrue(file.file_url.startswith("/private/files/"))
 		self.assertTrue(os.path.exists(frappe.get_site_path(file.file_url.lstrip("/"))))
+		comment = frappe.db.get_value(
+			"Comment",
+			{"reference_doctype": "File", "reference_name": file.name, "comment_type": "Info"},
+			"content",
+		)
+		self.assertEqual(comment, f"{COMMENT_PREFIX}{old_url} -> {file.file_url}")
 
 	def test_files_of_other_documents_stay_public(self):
 		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")
@@ -56,6 +63,7 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(other.is_private, 1)
 		missing.reload()
 		self.assertEqual(missing.is_private, 0)
+		self.assertFalse(frappe.db.exists("Comment", {"reference_doctype": "File", "reference_name": missing.name}))
 
 	def test_running_twice_changes_nothing_more(self):
 		file = self.make_public_file("patch-test-twice.txt")
