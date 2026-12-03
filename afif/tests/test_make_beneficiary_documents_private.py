@@ -14,12 +14,12 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.registration = make_registration(0)
 		frappe.set_user("Administrator")
 
-	def make_public_file(self, name: str, doctype: str = "Beneficiaries Registration"):
+	def make_public_file(self, name: str, doctype: str = "Beneficiaries Registration", content: bytes | None = None):
 		return frappe.get_doc(
 			{
 				"doctype": "File",
 				"file_name": name,
-				"content": f"content of {name}".encode(),
+				"content": content or f"content of {name}".encode(),
 				"is_private": 0,
 				"attached_to_doctype": doctype,
 				"attached_to_name": self.registration,
@@ -60,6 +60,32 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 			"Beneficiaries Registration", self.registration, ["modified", "modified_by"], as_dict=True
 		)
 		self.assertEqual(str(values.modified), last_modified)
+
+	def test_a_name_already_used_in_the_private_folder_is_not_overwritten(self):
+		private = frappe.get_doc(
+			{
+				"doctype": "File",
+				"file_name": "patch-test-collision.txt",
+				"content": b"private copy",
+				"is_private": 1,
+				"attached_to_doctype": "Beneficiaries Registration",
+				"attached_to_name": self.registration,
+			}
+		).insert(ignore_permissions=True)
+		public = self.make_public_file("patch-test-collision.txt", content=b"public copy")
+		frappe.db.set_value("File", public.name, "attached_to_field", "qid")
+		frappe.db.set_value("Beneficiaries Registration", self.registration, "qid", public.file_url)
+
+		execute()
+
+		public.reload()
+		self.assertEqual(public.is_private, 1)
+		self.assertNotEqual(public.file_url, private.file_url)
+		self.assertEqual(frappe.db.get_value("Beneficiaries Registration", self.registration, "qid"), public.file_url)
+		with open(frappe.get_site_path(private.file_url.lstrip("/")), "rb") as handle:
+			self.assertEqual(handle.read(), b"private copy")
+		with open(frappe.get_site_path(public.file_url.lstrip("/")), "rb") as handle:
+			self.assertEqual(handle.read(), b"public copy")
 
 	def test_files_of_other_documents_stay_public(self):
 		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")
