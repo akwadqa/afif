@@ -1,4 +1,5 @@
 import os
+from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
@@ -118,6 +119,26 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		self.assertEqual(public.file_url, f"/private/files/patch-test-table - {self.registration}.txt")
 		self.assertEqual(frappe.db.get_value("Beneficiary Additional Document", row.name, "attachment"), public.file_url)
 		self.assertTrue(os.path.exists(frappe.get_site_path(private.file_url.lstrip("/"))))
+
+	def test_a_failing_file_is_put_back_and_the_others_still_convert(self):
+		failing = self.make_public_file("patch-test-failing.txt")
+		other = self.make_public_file("patch-test-ok.txt")
+		save = frappe.model.document.Document.save
+
+		def fail_after_the_move(doc, *args, **kwargs):
+			result = save(doc, *args, **kwargs)
+			if doc.doctype == "File" and doc.name == failing.name:
+				raise frappe.ValidationError("failure after the move")
+			return result
+
+		with patch("frappe.model.document.Document.save", fail_after_the_move):
+			execute()
+
+		failing.reload()
+		self.assertEqual((failing.is_private, failing.file_url), (0, "/files/patch-test-failing.txt"))
+		self.assertTrue(os.path.exists(frappe.get_site_path("public", "files", "patch-test-failing.txt")))
+		other.reload()
+		self.assertEqual(other.is_private, 1)
 
 	def test_files_of_other_documents_stay_public(self):
 		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")

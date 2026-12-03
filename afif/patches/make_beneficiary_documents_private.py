@@ -41,15 +41,14 @@ def execute():
 				renamed = rename_public_file(old_url, file.attached_to_name)
 				file.reload()
 			make_private(file)
-		except OSError as error:
+		except Exception as error:
+			# Old data has many oddities; one file must not stop the migration. The disk is not part
+			# of the transaction, and Frappe only moves a file back on a full rollback, so undo by hand.
 			frappe.db.rollback(save_point="make_file_private")
+			file.on_rollback()
 			undo_rename(renamed)
-			failed.append(f"{name} ({old_url}): {error}")
+			failed.append(f"{name} ({old_url}): {type(error).__name__}: {error}")
 			continue
-		except Exception:
-			# The disk is not part of the transaction, so put the file back before failing.
-			undo_rename(renamed)
-			raise
 
 		if last_modified:
 			# Frappe stamps the attached document when it changes the file URL.
@@ -91,6 +90,10 @@ def is_attach_field(doctype, fieldname):
 
 def repoint_attachment(doctype, name, fieldname, old_url, new_url):
 	"""Replace old_url by new_url in an Attach field, or in the Attach fields of a table's rows."""
+	# A File can still point at a DocType that was deleted since.
+	if not frappe.db.exists("DocType", doctype):
+		return
+
 	df = frappe.get_meta(doctype).get_field(fieldname)
 	if not df:
 		return
