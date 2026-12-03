@@ -146,7 +146,7 @@ import {
 } from './registrationVariant'
 import { validateRegistrationStep } from './registrationValidation'
 import { createScholarshipRequestFiles, uploadScholarshipRequestFiles } from './scholarshipRequestFiles'
-import { uploadFile } from '@/utils/fileUpload'
+import { uploadPrivateFile } from '@/utils/fileUpload'
 
 const props = defineProps({
   registrationName: { type: String, default: null },
@@ -962,9 +962,7 @@ async function uploadAllFiles() {
 }
 
 function uploadRegistrationFile(file, docName, fieldname) {
-  return uploadFile(file, {
-    // The registration documents stay public (mentor's decision).
-    is_private: '0',
+  return uploadPrivateFile(file, {
     doctype: 'Beneficiaries Registration',
     docname: docName,
     fieldname,

@@ -256,6 +256,7 @@ import { createResource } from 'frappe-ui'
 import { useLanguage } from '@/composables/useLanguage'
 import { useWholeNumberInput } from '@/composables/useWholeNumberInput'
 import { isFileTooLarge } from '@/utils/fileValidation'
+import { uploadPrivateFile } from '@/utils/fileUpload'
 import ValidationErrorPopup from '@/components/registration/ValidationErrorPopup.vue'
 import { SCHOLARSHIP_DECLARATION_FIELDS } from '@/components/registration/registrationVariant'
 import { SUBCATEGORY_MAP, getSubcategoryOptions } from './requestCategories'
@@ -540,7 +541,7 @@ async function handleSubmit() {
     for (const { id: fieldname } of requiredDocs.value) {
       const file = files.value[fieldname]
       if (file instanceof File) {
-        doc[fieldname] = await uploadFile(file)
+        doc[fieldname] = await uploadPrivateFile(file)
       }
     }
 
@@ -556,25 +557,6 @@ async function handleSubmit() {
   }
 
   submitting.value = false
-}
-
-async function uploadFile(file) {
-  const fd = new FormData()
-  fd.append('file', file, file.name)
-  fd.append('folder', 'Home/Attachments')
-
-  const headers = { 'X-Frappe-Site-Name': window.location.hostname }
-  if (window.csrf_token && window.csrf_token !== '{{ csrf_token }}') {
-    headers['X-Frappe-CSRF-Token'] = window.csrf_token
-  }
-
-  const res = await fetch('/api/method/upload_file', { method: 'POST', headers, body: fd })
-  if (!res.ok) {
-    if (res.status === 413) throw new Error(`${t('request.attachments.fileTooLarge')}: ${file.name}`)
-    throw new Error(`${t('request.submitError')}: ${file.name}`)
-  }
-  const data = await res.json()
-  return data.message.file_url
 }
 
 // ── Navigation ──
