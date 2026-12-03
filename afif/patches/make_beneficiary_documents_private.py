@@ -12,7 +12,8 @@ def execute():
 
 	Saving a File with is_private set moves it on disk and updates its URL everywhere it is used.
 	The attached document keeps its modified date, so list views keep their order.
-	A public file whose name is already taken in the private folder gets a new name first.
+	A public file whose name is already taken in the private folder gets the ID of its document added
+	to the name first, for example 'scan - SA-1234-2024.png'.
 	Each converted File gets a comment with its old and new URL. A file that cannot be moved
 	(missing or already in the private folder) is reported and skipped, so one bad file does not
 	stop the migration. Run again after fixing it.
@@ -30,7 +31,7 @@ def execute():
 
 		old_url = file.file_url
 		if is_name_taken_in_private_folder(old_url):
-			rename_public_file(old_url)
+			rename_public_file(old_url, file.attached_to_name)
 			file.reload()
 		attached_to = (file.attached_to_doctype, file.attached_to_name)
 		last_modified = file.attached_to_name and frappe.db.get_value(
@@ -66,18 +67,14 @@ def is_name_taken_in_private_folder(file_url):
 	return file_url.startswith("/files/") and os.path.exists(get_disk_path(file_url, "private"))
 
 
-def rename_public_file(old_url):
-	"""Give a public file a name that is free in both folders, and repoint everything that used the old name."""
+def rename_public_file(old_url, document_name):
+	"""Add the document ID to the name of a public file, and repoint everything that used the old name."""
 	source = get_disk_path(old_url, "public")
 	if not os.path.exists(source):
 		return  # Missing on disk: the conversion reports it.
 
 	stem, extension = os.path.splitext(old_url.rsplit("/", 1)[-1])
-	while True:
-		new_url = f"/files/{stem}-{frappe.generate_hash(length=6)}{extension}"
-		if not any(os.path.exists(get_disk_path(new_url, folder)) for folder in ("public", "private")):
-			break
-
+	new_url = get_free_url(f"{stem} - {document_name}" if document_name else stem, extension)
 	os.rename(source, get_disk_path(new_url, "public"))
 
 	for file in frappe.get_all(
@@ -91,3 +88,14 @@ def rename_public_file(old_url):
 			target = (file.attached_to_doctype, file.attached_to_name)
 			if frappe.db.get_value(*target, file.attached_to_field) == old_url:
 				frappe.db.set_value(*target, file.attached_to_field, new_url, update_modified=False)
+
+
+def get_free_url(base, extension):
+	"""The first of 'base.ext', 'base (2).ext', 'base (3).ext' that is free in both folders."""
+	number = 1
+	while True:
+		name = f"{base}{extension}" if number == 1 else f"{base} ({number}){extension}"
+		url = f"/files/{name}"
+		if not any(os.path.exists(get_disk_path(url, folder)) for folder in ("public", "private")):
+			return url
+		number += 1

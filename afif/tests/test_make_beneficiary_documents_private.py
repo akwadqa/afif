@@ -80,7 +80,7 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 
 		public.reload()
 		self.assertEqual(public.is_private, 1)
-		self.assertNotEqual(public.file_url, private.file_url)
+		self.assertEqual(public.file_url, f"/private/files/patch-test-collision - {self.registration}.txt")
 		self.assertEqual(frappe.db.get_value("Beneficiaries Registration", self.registration, "qid"), public.file_url)
 		with open(frappe.get_site_path(private.file_url.lstrip("/")), "rb") as handle:
 			self.assertEqual(handle.read(), b"private copy")
