@@ -3,6 +3,7 @@ import os
 import frappe
 
 DOCUMENT_DOCTYPES = ["Beneficiaries Registration", "Beneficiary Request", "Beneficiary Additional Document"]
+ATTACH_FIELDTYPES = ("Attach", "Attach Image")
 # The report reads this comment to show what the patch changed.
 COMMENT_PREFIX = "Made private by patch: "
 
@@ -15,7 +16,7 @@ def execute():
 	A public file whose name is already taken in the private folder gets the ID of its document added
 	to the name first, for example 'scan - SA-1234-2024.png'.
 	Each converted File gets a comment with its old and new URL. A file that cannot be moved
-	(missing or already in the private folder) is reported and skipped, so one bad file does not
+	(missing, or a disk error) is left as it was, reported and skipped, so one bad file does not
 	stop the migration. Run again after fixing it.
 	"""
 	converted = 0
@@ -30,25 +31,31 @@ def execute():
 			continue
 
 		old_url = file.file_url
-		if is_name_taken_in_private_folder(old_url):
-			rename_public_file(old_url, file.attached_to_name)
-			file.reload()
-		attached_to = (file.attached_to_doctype, file.attached_to_name)
 		last_modified = file.attached_to_name and frappe.db.get_value(
-			*attached_to, ["modified", "modified_by"], as_dict=True
+			file.attached_to_doctype, file.attached_to_name, ["modified", "modified_by"], as_dict=True
 		)
+		renamed = None
 		frappe.db.savepoint("make_file_private")
 		try:
-			file.is_private = 1
-			file.save(ignore_permissions=True)
-		except (FileNotFoundError, FileExistsError) as error:
+			if is_name_taken_in_private_folder(old_url):
+				renamed = rename_public_file(old_url, file.attached_to_name)
+				file.reload()
+			make_private(file)
+		except OSError as error:
 			frappe.db.rollback(save_point="make_file_private")
+			undo_rename(renamed)
 			failed.append(f"{name} ({old_url}): {error}")
 			continue
+		except Exception:
+			# The disk is not part of the transaction, so put the file back before failing.
+			undo_rename(renamed)
+			raise
 
 		if last_modified:
 			# Frappe stamps the attached document when it changes the file URL.
-			frappe.db.set_value(*attached_to, last_modified, update_modified=False)
+			frappe.db.set_value(
+				file.attached_to_doctype, file.attached_to_name, last_modified, update_modified=False
+			)
 
 		file.add_comment("Info", f"{COMMENT_PREFIX}{old_url} -> {file.file_url}")
 		converted += 1
@@ -57,6 +64,54 @@ def execute():
 		frappe.log_error(title="make_beneficiary_documents_private", message="\n".join(failed))
 
 	print(f"make_beneficiary_documents_private: {converted} converted, {len(failed)} failed.")
+
+
+def make_private(file):
+	old_url = file.file_url
+	field = file.attached_to_field
+
+	# Frappe writes the new URL into the attached field. That fails for a table field such as
+	# additional_attachments, so Frappe must not see it. The table rows are updated below.
+	is_table_field = bool(field) and not is_attach_field(file.attached_to_doctype, field)
+	if is_table_field:
+		file.attached_to_field = None
+
+	file.is_private = 1
+	file.save(ignore_permissions=True)
+
+	if is_table_field:
+		frappe.db.set_value("File", file.name, "attached_to_field", field, update_modified=False)
+		repoint_attachment(file.attached_to_doctype, file.attached_to_name, field, old_url, file.file_url)
+
+
+def is_attach_field(doctype, fieldname):
+	df = frappe.get_meta(doctype).get_field(fieldname)
+	return bool(df) and df.fieldtype in ATTACH_FIELDTYPES
+
+
+def repoint_attachment(doctype, name, fieldname, old_url, new_url):
+	"""Replace old_url by new_url in an Attach field, or in the Attach fields of a table's rows."""
+	df = frappe.get_meta(doctype).get_field(fieldname)
+	if not df:
+		return
+
+	if df.fieldtype in ATTACH_FIELDTYPES:
+		if frappe.db.get_value(doctype, name, fieldname) == old_url:
+			frappe.db.set_value(doctype, name, fieldname, new_url, update_modified=False)
+	elif df.fieldtype == "Table":
+		for column in frappe.get_meta(df.options).get("fields", {"fieldtype": ("in", ATTACH_FIELDTYPES)}):
+			rows = frappe.get_all(
+				df.options,
+				filters={
+					"parent": name,
+					"parenttype": doctype,
+					"parentfield": fieldname,
+					column.fieldname: old_url,
+				},
+				pluck="name",
+			)
+			for row in rows:
+				frappe.db.set_value(df.options, row, column.fieldname, new_url, update_modified=False)
 
 
 def get_disk_path(file_url, folder):
@@ -68,14 +123,16 @@ def is_name_taken_in_private_folder(file_url):
 
 
 def rename_public_file(old_url, document_name):
-	"""Add the document ID to the name of a public file, and repoint everything that used the old name."""
+	"""Add the document ID to the name of a public file, and repoint everything that used the old name.
+
+	Returns (old path, new path) to undo the rename, or None when the file is missing on disk.
+	"""
 	source = get_disk_path(old_url, "public")
 	if not os.path.exists(source):
-		return  # Missing on disk: the conversion reports it.
+		return None  # The conversion reports it.
 
 	stem, extension = os.path.splitext(old_url.rsplit("/", 1)[-1])
 	new_url = get_free_url(f"{stem} - {document_name}" if document_name else stem, extension)
-	os.rename(source, get_disk_path(new_url, "public"))
 
 	for file in frappe.get_all(
 		"File",
@@ -84,10 +141,17 @@ def rename_public_file(old_url, document_name):
 	):
 		frappe.db.set_value("File", file.name, "file_url", new_url, update_modified=False)
 		if file.attached_to_name and file.attached_to_field:
-			# Only the field that holds the old URL; the document keeps its modified date.
-			target = (file.attached_to_doctype, file.attached_to_name)
-			if frappe.db.get_value(*target, file.attached_to_field) == old_url:
-				frappe.db.set_value(*target, file.attached_to_field, new_url, update_modified=False)
+			# The document keeps its modified date.
+			repoint_attachment(file.attached_to_doctype, file.attached_to_name, file.attached_to_field, old_url, new_url)
+
+	target = get_disk_path(new_url, "public")
+	os.rename(source, target)
+	return source, target
+
+
+def undo_rename(renamed):
+	if renamed and os.path.exists(renamed[1]):
+		os.rename(renamed[1], renamed[0])
 
 
 def get_free_url(base, extension):

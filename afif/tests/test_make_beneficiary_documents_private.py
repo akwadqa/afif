@@ -87,6 +87,38 @@ class TestMakeBeneficiaryDocumentsPrivate(IntegrationTestCase):
 		with open(frappe.get_site_path(public.file_url.lstrip("/")), "rb") as handle:
 			self.assertEqual(handle.read(), b"public copy")
 
+	def test_a_file_in_a_table_field_is_converted_and_its_row_is_updated(self):
+		private = frappe.get_doc(
+			{
+				"doctype": "File",
+				"file_name": "patch-test-table.txt",
+				"content": b"private copy",
+				"is_private": 1,
+				"attached_to_doctype": "Beneficiaries Registration",
+				"attached_to_name": self.registration,
+			}
+		).insert(ignore_permissions=True)
+		public = self.make_public_file("patch-test-table.txt", content=b"public copy")
+		frappe.db.set_value("File", public.name, "attached_to_field", "additional_attachments")
+		row = frappe.get_doc(
+			{
+				"doctype": "Beneficiary Additional Document",
+				"parent": self.registration,
+				"parenttype": "Beneficiaries Registration",
+				"parentfield": "additional_attachments",
+				"attachment": public.file_url,
+			}
+		).insert(ignore_permissions=True)
+
+		execute()
+
+		public.reload()
+		self.assertEqual(public.is_private, 1)
+		self.assertEqual(public.attached_to_field, "additional_attachments")
+		self.assertEqual(public.file_url, f"/private/files/patch-test-table - {self.registration}.txt")
+		self.assertEqual(frappe.db.get_value("Beneficiary Additional Document", row.name, "attachment"), public.file_url)
+		self.assertTrue(os.path.exists(frappe.get_site_path(private.file_url.lstrip("/"))))
+
 	def test_files_of_other_documents_stay_public(self):
 		file = self.make_public_file("patch-test-image.txt", doctype="Donation Project")
 
