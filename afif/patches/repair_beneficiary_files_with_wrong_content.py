@@ -35,7 +35,9 @@ def execute(dry_run=False, file_names=None, file_list_csv=None):
 	Every change is verified and written, before and after, to a CSV log in sites/<site>/private/patch_logs.
 
 	Without file_names or file_list_csv (a CSV with a 'file' column), it checks every File the privacy
-	patch changed. The patch is safe to run again.
+	patch changed. It is safe to run again.
+
+	Not in patches.txt, so migrate never runs it: run it by hand with bench execute, after a dry run.
 	"""
 	requested = get_requested_file_names(file_names, file_list_csv)
 	disk = DiskIndex()
