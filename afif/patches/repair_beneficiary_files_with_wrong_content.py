@@ -26,10 +26,12 @@ def execute(dry_run=False, file_names=None, file_list_csv=None):
 	and those records now point to the other upload. The content_hash (MD5) recorded at upload is the proof
 	of what each File should hold:
 	- a File whose file on disk does not match its MD5 is wrong; one that matches is left alone;
-	- the file on disk with the same size and MD5 is its own content; it is copied, never moved, to a new
-	  name 'name - <document ID>' in private/files, and no existing file is changed or removed;
-	- the File gets the new URL; its Attach field gets it too when the field shows the same wrong file and
-	  no File of that document owns that content;
+	- when its own Attach field already shows a private file with that MD5, the File gets the field's URL,
+	  so the two stay in step and no duplicate is made;
+	- otherwise the file on disk with the same size and MD5 is copied, never moved, to a new name
+	  'name - <document ID>' in private/files, and the File gets the new URL; its Attach field gets it too
+	  when the field shows the same wrong file and no File of that document owns that content;
+	- no existing file is changed or removed;
 	- nothing changes the modified date of a document or File.
 	A File with no recorded MD5, or whose content cannot be found on disk, is left as it is and reported.
 	Every change is verified and written, before and after, to a CSV log in sites/<site>/private/patch_logs.
@@ -182,7 +184,12 @@ def find_problem(file, disk):
 
 
 class Repair:
-	"""Give one document's Files that should hold the same content a copy of that content, and fix their fields."""
+	"""Point one document's Files that should hold the same content back to that content, and fix their fields.
+
+	A File whose own Attach field already shows a private file with its MD5 gets that URL, so the File and the
+	field stay in step and no duplicate is made. The others share that URL too, or one new copy of the content
+	when no field of the document shows it.
+	"""
 
 	def __init__(self, files, disk, reserved_urls):
 		self.files = files
@@ -190,13 +197,41 @@ class Repair:
 		self.content_hash = files[0].content_hash
 		self.source = files[0].source
 		self.copied_to = None
+		self.new_url = None
 
-		owner = get_document_id(files[0].attached_to_doctype, files[0].attached_to_name)
-		self.new_url = get_free_private_url(
-			files[0].file_name or os.path.basename(self.source), owner, reserved_urls
-		)
-		reserved_urls.add(self.new_url)
+		self.targets = {file.name: self.get_verified_field_url(file) for file in files}
+		verified_urls = [url for url in self.targets.values() if url]
+		self.files_without_url = [file for file in files if not self.targets[file.name]]
+		self.needs_copy = bool(self.files_without_url) and not verified_urls
+		if verified_urls:
+			# Another field of this document already shows a verified private copy: share it.
+			self.new_url = verified_urls[0]
+		elif self.needs_copy:
+			first = self.files_without_url[0]
+			owner = get_document_id(first.attached_to_doctype, first.attached_to_name)
+			self.new_url = get_free_private_url(
+				first.file_name or os.path.basename(self.source), owner, reserved_urls
+			)
+			reserved_urls.add(self.new_url)
+		for file in self.files_without_url:
+			self.targets[file.name] = self.new_url
 		self.field_changes, self.fields_left = self.plan_fields()
+
+	def get_verified_field_url(self, file):
+		"""The private URL the File's Attach field holds, when that file has the File's MD5."""
+		df = get_attach_field(file)
+		if not df:
+			return None
+		value = frappe.db.get_value(file.attached_to_doctype, file.attached_to_name, df.fieldname)
+		if not value or value == file.file_url or not value.startswith("/private/files/"):
+			return None
+		try:
+			path = get_private_path(value)
+		except ValueError:
+			return None
+		if os.path.isfile(path) and self.disk.md5(path) == self.content_hash:
+			return value
+		return None
 
 	def plan_fields(self):
 		"""(doctype, name, field, old value) to update, and (doctype, name, field, value, reason) left alone."""
@@ -205,18 +240,17 @@ class Repair:
 			if not (file.attached_to_doctype and file.attached_to_name and file.attached_to_field):
 				continue
 			reference = (file.attached_to_doctype, file.attached_to_name, file.attached_to_field)
-			if reference in [change[:3] for change in changes]:
+			if reference in [change[:3] for change in changes] + [entry[:3] for entry in left]:
 				continue
 
-			df = frappe.get_meta(file.attached_to_doctype).get_field(file.attached_to_field)
-			if not df or df.fieldtype not in ATTACH_FIELDTYPES:
+			if not get_attach_field(file):
 				left.append((*reference, "", "Not an Attach field; its rows have their own File records"))
 				continue
 
-			value = frappe.db.get_value(
-				file.attached_to_doctype, file.attached_to_name, file.attached_to_field
-			)
-			if value != file.file_url:
+			value = frappe.db.get_value(*reference)
+			if value == self.targets[file.name]:
+				left.append((*reference, value, "The field already shows this File's content"))
+			elif value != file.file_url:
 				left.append((*reference, value, "The field holds another file"))
 			elif document_owns_content(file.attached_to_doctype, file.attached_to_name, value, self.disk):
 				left.append((*reference, value, "A File of this document owns the file the field shows"))
@@ -225,32 +259,35 @@ class Repair:
 		return changes, left
 
 	def apply(self):
-		target = get_private_path(self.new_url)
-		if os.path.exists(target):
-			raise FileExistsError(f"{target} already exists")
-		os.makedirs(os.path.dirname(target), exist_ok=True)
-		shutil.copy2(self.source, target)
-		self.copied_to = target
+		if self.needs_copy:
+			target = get_private_path(self.new_url)
+			if os.path.exists(target):
+				raise FileExistsError(f"{target} already exists")
+			os.makedirs(os.path.dirname(target), exist_ok=True)
+			shutil.copy2(self.source, target)
+			self.copied_to = target
 
 		for file in self.files:
+			target_url = self.targets[file.name]
 			frappe.db.set_value(
-				"File", file.name, {"file_url": self.new_url, "is_private": 1}, update_modified=False
+				"File", file.name, {"file_url": target_url, "is_private": 1}, update_modified=False
 			)
 			add_repair_comment(
-				file.name, f"{REPAIR_COMMENT_PREFIX}{file.file_url}{COMMENT_ARROW}{self.new_url}"
+				file.name, f"{REPAIR_COMMENT_PREFIX}{file.file_url}{COMMENT_ARROW}{target_url}"
 			)
 
 		for doctype, name, fieldname, _old_value in self.field_changes:
 			frappe.db.set_value(doctype, name, fieldname, self.new_url, update_modified=False)
 
 	def verify(self):
-		copied_md5 = md5_of(self.copied_to)
-		if copied_md5 != self.content_hash:
-			raise ValueError(f"The copy has MD5 {copied_md5}, expected {self.content_hash}")
 		for file in self.files:
+			target_url = self.targets[file.name]
 			saved_url = frappe.db.get_value("File", file.name, "file_url")
-			if saved_url != self.new_url:
-				raise ValueError(f"File {file.name} has {saved_url}, expected {self.new_url}")
+			if saved_url != target_url:
+				raise ValueError(f"File {file.name} has {saved_url}, expected {target_url}")
+			target_md5 = md5_of(get_private_path(target_url))
+			if target_md5 != self.content_hash:
+				raise ValueError(f"{target_url} has MD5 {target_md5}, expected {self.content_hash}")
 		for doctype, name, fieldname, _old_value in self.field_changes:
 			saved_value = frappe.db.get_value(doctype, name, fieldname)
 			if saved_value != self.new_url:
@@ -263,20 +300,30 @@ class Repair:
 
 	def log_changes(self, log):
 		first = self.files[0]
-		log.add(
-			log.result,
-			first,
-			"Disk",
-			"copy",
-			"",
-			path_to_url(self.source),
-			self.new_url,
-			self.content_hash,
-			"",
-		)
+		if self.needs_copy:
+			log.add(
+				log.result,
+				first,
+				"Disk",
+				"copy",
+				"",
+				path_to_url(self.source),
+				self.new_url,
+				self.content_hash,
+				"",
+			)
 		for file in self.files:
+			if file.name not in {without.name for without in self.files_without_url}:
+				note = "Uses the file its field already shows"
+			elif self.needs_copy:
+				note = "Uses the new copy"
+			else:
+				note = "Uses the copy another field of this document already shows"
 			log.add_file(
-				log.result, file, self.new_url, f"The old file has MD5 {file.wrong_md5 or 'missing'}"
+				log.result,
+				file,
+				self.targets[file.name],
+				f"{note}; the old file has MD5 {file.wrong_md5 or 'missing'}",
 			)
 		for doctype, name, fieldname, old_value in self.field_changes:
 			log.add(
@@ -292,6 +339,14 @@ class Repair:
 			)
 		for doctype, name, fieldname, value, reason in self.fields_left:
 			log.add("field left", first, doctype, name, fieldname, value, "", "", reason)
+
+
+def get_attach_field(file):
+	"""The File's attached_to_field when it is an Attach field of its document."""
+	if not (file.attached_to_doctype and file.attached_to_name and file.attached_to_field):
+		return None
+	df = frappe.get_meta(file.attached_to_doctype).get_field(file.attached_to_field)
+	return df if df and df.fieldtype in ATTACH_FIELDTYPES else None
 
 
 class DiskIndex:
