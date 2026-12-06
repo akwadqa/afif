@@ -197,6 +197,63 @@ class TestRepairBeneficiaryFilesWithWrongContent(IntegrationTestCase):
 			(self.get_field("qid"), self.get_field("passport")), (self.expected_url(), self.expected_url())
 		)
 
+	def put_own_content_in_field(self, fieldname="qid"):
+		"""The field shows a private copy of the File's own content, as the privacy patch left many fields."""
+		url = "/private/files/patch-test-field-copy.txt"
+		with open(frappe.get_site_path(url.lstrip("/")), "wb") as handle:
+			handle.write(OWN_CONTENT)
+		frappe.db.set_value(
+			"Beneficiaries Registration", self.registration, fieldname, url, update_modified=False
+		)
+		return url
+
+	def test_a_file_whose_field_already_shows_its_content_gets_the_field_url(self):
+		own, _other = self.make_misdirected_file()
+		field_url = self.put_own_content_in_field()
+
+		rows = read_log(execute(file_names=[own.name]))
+
+		own.reload()
+		self.assertEqual((own.file_url, own.is_private), (field_url, 1))
+		self.assertEqual(self.get_field("qid"), field_url)
+		self.assertFalse(os.path.exists(frappe.get_site_path(self.expected_url().lstrip("/"))))
+		self.assertNotIn("Disk", [row["doctype"] for row in rows])
+		self.assertIn(
+			("field left", "Beneficiaries Registration", self.registration, "qid"),
+			[row_key(row) for row in rows],
+		)
+
+	def test_a_field_with_other_content_is_not_reused(self):
+		own, _other = self.make_misdirected_file()
+		url = "/private/files/patch-test-field-other.txt"
+		with open(frappe.get_site_path(url.lstrip("/")), "wb") as handle:
+			handle.write(b"something else")
+		frappe.db.set_value(
+			"Beneficiaries Registration", self.registration, "qid", url, update_modified=False
+		)
+
+		execute(file_names=[own.name])
+
+		own.reload()
+		self.assertEqual(own.file_url, self.expected_url())
+		self.assertEqual(self.get_field("qid"), url)
+
+	def test_the_other_files_of_the_document_share_the_copy_a_field_already_shows(self):
+		own, other = self.make_misdirected_file()
+		field_url = self.put_own_content_in_field()
+		second = self.make_record_of(other.file_url, OWN_CONTENT, fieldname="passport")
+		frappe.db.set_value(
+			"Beneficiaries Registration", self.registration, "passport", other.file_url, update_modified=False
+		)
+
+		execute(file_names=[own.name, second.name])
+
+		own.reload()
+		second.reload()
+		self.assertEqual((own.file_url, second.file_url), (field_url, field_url))
+		self.assertEqual((self.get_field("qid"), self.get_field("passport")), (field_url, field_url))
+		self.assertFalse(os.path.exists(frappe.get_site_path(self.expected_url().lstrip("/"))))
+
 	def test_the_new_name_avoids_a_name_taken_in_another_spelling(self):
 		own, _other = self.make_misdirected_file()
 		with open(
