@@ -1728,8 +1728,13 @@ def beneficiary_update_required_status():
 
 
 def clear_attachments_and_update_status(beneficiary_name):
-    # Delete associated files
-    frappe.db.sql("""DELETE FROM `tabFile` WHERE attached_to_name = %s""", (beneficiary_name,))
+    # Raw SQL would drop only the File rows; delete_doc runs File.on_trash, which also removes the file from disk.
+    for file_name in frappe.get_all(
+        "File",
+        filters={"attached_to_doctype": "Beneficiaries Registration", "attached_to_name": beneficiary_name},
+        pluck="name",
+    ):
+        frappe.delete_doc("File", file_name, ignore_permissions=True, force=True)
 
     # Clear attachment fields
     clear_attachment_fields(beneficiary_name)
