@@ -4,7 +4,7 @@ import re
 import requests
 import json
 from datetime import datetime, timedelta, timezone
-from frappe.utils import now_datetime, today
+from frappe.utils import formatdate, getdate, now_datetime, today
 from frappe.utils.file_manager import get_file_path
 from dateutil.relativedelta import relativedelta
 # from frappe.utils.background_jobs import enqueue
@@ -89,6 +89,13 @@ def get_sanadi_failure_reason(response):
         code = result.get("first") if isinstance(result, dict) else None
         if isinstance(code, str) and code in SANADI_ERROR_MESSAGES:
             return f"{_(SANADI_ERROR_MESSAGES[code])} ({code})"
+
+        error = body.get("eo")
+        if isinstance(error, dict):
+            name = error.get("arName") if frappe.local.lang == "ar" else error.get("enName")
+            if name:
+                error_code = body.get("ec") or error.get("lookupKey")
+                return f"{name} ({error_code})" if error_code else name
 
         reason = body.get("ms") or body.get("message") or body.get("error") or code
         if reason:
@@ -965,7 +972,7 @@ def new_subvention_request(doc, method):
 
                     query = f"""
                         update `tabBeneficiary Request` 
-                        set `request_id`={subvention_request_id}, `request_serial`={subvention_request_serial}, `request_fullserial`='{subvention_request_full_serial}'
+                        set `request_id`={subvention_request_id}, `request_serial`={subvention_request_serial}, `request_fullserial`='{subvention_request_full_serial}', `sanadi_creation_date`='{formatted_date}'
                         where name="{doc.name}" """
                     frappe.db.sql(query)
                     frappe.db.commit()
@@ -1384,9 +1391,40 @@ def set_aid_total_amount(doc, method):
         doc.reload()
 
 
+class SanadiAidDateError(frappe.ValidationError):
+    pass
+
+
+def validate_aid_dates(doc):
+    if not doc.approval_date or not doc.payment_date:
+        throw_aid_date_error(_("Set the Approval Date and the Payment Date before you approve the aid."))
+
+    approval_date = getdate(doc.approval_date)
+    if getdate(doc.payment_date) < approval_date:
+        throw_aid_date_error(
+            _("The Payment Date ({0}) cannot be before the Approval Date ({1}). Change the Payment Date, then approve the aid again.").format(
+                formatdate(doc.payment_date), formatdate(approval_date)
+            )
+        )
+
+    sanadi_creation_date = frappe.db.get_value("Beneficiary Request", doc.beneficiary_request, "sanadi_creation_date")
+    if sanadi_creation_date and approval_date < getdate(sanadi_creation_date):
+        throw_aid_date_error(
+            _("The Approval Date ({0}) cannot be before the date the request was created in Sanadi ({1}).").format(
+                formatdate(approval_date), formatdate(sanadi_creation_date)
+            )
+        )
+
+
+def throw_aid_date_error(message):
+    frappe.throw(message, SanadiAidDateError, title=_("Aid Request Failed"))
+
+
 def new_aid_request(doc, method):
     frappe.log_error("new aid request")
     if doc.workflow_state == "Approved":
+        validate_aid_dates(doc)
+
         # Get Sanadi Integration Settings
         BASE_URL, QID, USER_NAME, PASSWORD = get_sanadi_integration_settings()
 
@@ -1449,7 +1487,7 @@ def new_aid_request(doc, method):
                     "aidLookupId": aid_lookup_id,
                     "aidLookupParentId": aid_lookup_parent_id,
                     "donorId": doner_id,
-                    "installmentsCount": int(doc.nb_installements),
+                    "installmentsCount": 0 if doc.payment_periodicity == "One Time" else int(doc.nb_installements),
                     "approvalDate": approval_date_formatted,
                     "periodicType": periodic_type,
                     "aidAmount": float(doc.aid_amount),
@@ -1469,8 +1507,12 @@ def new_aid_request(doc, method):
                     msg = f"Aid response fail: {response_aid.json()}"
                     frappe.log_error("aid response", msg)
 
-                    message = response_aid.json().get('ms') or "Sanadi aid request failed"
-                    frappe.throw(message, title="Aid Request Failed")
+                    frappe.throw(
+                        _("Sanadi refused the aid: {0}").format(
+                            frappe.utils.escape_html(get_sanadi_failure_reason(response_aid))
+                        ),
+                        title=_("Aid Request Failed"),
+                    )
 
             else:
                 msg = f"Validate response fail: {response_val.json()}"

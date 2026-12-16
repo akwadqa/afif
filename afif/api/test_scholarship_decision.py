@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from frappe.model.workflow import WorkflowTransitionError, apply_workflow
 from frappe.tests import IntegrationTestCase
-from frappe.utils import random_string
+from frappe.utils import random_string, today
 
 from afif.afif.doctype.beneficiaries_registration.beneficiaries_registration import ScholarshipDecisionError
 from afif.afif.doctype.beneficiary_request.beneficiary_request import SCHOLARSHIP_REQUEST_ATTACHMENT_FIELDS
@@ -287,8 +287,8 @@ class TestScholarshipAidLookup(ScholarshipDecisionTestCase):
             beneficiary_request=self.request,
             doner_id="Doner",
             payment_periodicity="One Time",
-            payment_date="2026-10-19",
-            approval_date="2026-10-19",
+            payment_date=today(),
+            approval_date=today(),
             nb_installements=1,
             aid_amount=15000,
             suggested_amount=15000,
