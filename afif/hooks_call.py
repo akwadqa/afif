@@ -90,6 +90,12 @@ def get_sanadi_failure_reason(response):
         if isinstance(code, str) and code in SANADI_ERROR_MESSAGES:
             return f"{_(SANADI_ERROR_MESSAGES[code])} ({code})"
 
+        error = body.get("eo")
+        if isinstance(error, dict):
+            name = error.get("arName") if frappe.local.lang == "ar" else error.get("enName")
+            if name:
+                return f"{name} ({error.get('ec')})"
+
         reason = body.get("ms") or body.get("message") or body.get("error") or code
         if reason:
             return reason
@@ -1469,8 +1475,12 @@ def new_aid_request(doc, method):
                     msg = f"Aid response fail: {response_aid.json()}"
                     frappe.log_error("aid response", msg)
 
-                    message = response_aid.json().get('ms') or "Sanadi aid request failed"
-                    frappe.throw(message, title="Aid Request Failed")
+                    frappe.throw(
+                        _("Sanadi refused the aid: {0}").format(
+                            frappe.utils.escape_html(get_sanadi_failure_reason(response_aid))
+                        ),
+                        title=_("Aid Request Failed"),
+                    )
 
             else:
                 msg = f"Validate response fail: {response_val.json()}"
