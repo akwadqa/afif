@@ -14,7 +14,8 @@
 ## Open issues
 
 - **Tests run on `afif.akwad.qa` (16/12/2026)**, with the app switched to this branch for the run and then switched back to `fix/beneficiary-delete-files-on-clear`:
-  - `afif.tests.test_sanadi_aid_approval`: 12 passed. With each fix undone, its tests fail. Two of these tests covered the reverted approval-date change and were removed. The other 10 were not run again after the revert.
+  - `afif.tests.test_sanadi_aid_approval`: 12 passed. With each fix undone, its tests fail. Two of these tests covered the reverted approval-date change and were removed.
+  - After the revert (16/12/2026): `test_sanadi_aid_approval` 10 passed, `test_scholarship_decision` 19 passed.
   - `afif.api.test_scholarship_decision`: 19 passed.
   - `afif.tests.test_sanadi_approval_failure`: fails with "Workflow State transition not allowed from Draft to Accepted". It fails the same way on `master`, so it is a staging workflow problem, not this change.
 - **Deploy needs** `migrate` (new field) and `bench restart` (sudo).
