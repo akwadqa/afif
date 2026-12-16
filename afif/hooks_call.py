@@ -94,7 +94,8 @@ def get_sanadi_failure_reason(response):
         if isinstance(error, dict):
             name = error.get("arName") if frappe.local.lang == "ar" else error.get("enName")
             if name:
-                return f"{name} ({error.get('ec')})"
+                error_code = body.get("ec") or error.get("lookupKey")
+                return f"{name} ({error_code})" if error_code else name
 
         reason = body.get("ms") or body.get("message") or body.get("error") or code
         if reason:

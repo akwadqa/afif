@@ -6,13 +6,19 @@ from frappe.utils import add_days, getdate, today
 from afif.api.test_scholarship_decision import FakeSanadi, ScholarshipDecisionTestCase, make_response
 from afif.hooks_call import SanadiAidDateError, new_aid_request
 
-# The answer Sanadi gave on Ben-Aid-2774.
+# The answer Sanadi gave on Ben-Aid-2774. The code is `ec` at the top level; inside `eo` it is `lookupKey`.
 SANADI_ERROR_3045 = {
+    "sc": 500,
     "ms": "Reference to Exception in Error Code Number 3045 in File ErrorCodes",
+    "ec": 3045,
+    "lm": None,
     "eo": {
-        "ec": 3045,
         "arName": "تاريخ الصرف لا يمكن أن يكون قبل تاريخ الموافقة علي الطلب",
         "enName": "Payment date cannot be before approval date",
+        "id": 2039,
+        "fnId": None,
+        "parent": None,
+        "lookupKey": 3045,
     },
 }
 
@@ -127,6 +133,21 @@ class TestSanadiAidRefusalReason(SanadiAidTestCase):
         message = self.refuse_with(SANADI_ERROR_3045)
 
         self.assertIn("تاريخ الصرف لا يمكن أن يكون قبل تاريخ الموافقة علي الطلب (3045)", message)
+
+    def test_refusal_without_a_top_level_code_uses_the_lookup_key(self):
+        answer = {key: value for key, value in SANADI_ERROR_3045.items() if key != "ec"}
+
+        message = self.refuse_with(answer)
+
+        self.assertIn("Payment date cannot be before approval date (3045)", message)
+
+    def test_refusal_without_any_code_shows_the_reason_alone(self):
+        answer = {"ms": SANADI_ERROR_3045["ms"], "eo": {"enName": "Payment date cannot be before approval date"}}
+
+        message = self.refuse_with(answer)
+
+        self.assertIn("Payment date cannot be before approval date", message)
+        self.assertNotIn("(None)", message)
 
     def test_refusal_without_a_reason_object_falls_back_to_the_message(self):
         message = self.refuse_with({"ms": "Sanadi is down"})
