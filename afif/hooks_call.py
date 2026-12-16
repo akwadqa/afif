@@ -1486,7 +1486,7 @@ def new_aid_request(doc, method):
                     "aidLookupId": aid_lookup_id,
                     "aidLookupParentId": aid_lookup_parent_id,
                     "donorId": doner_id,
-                    "installmentsCount": int(doc.nb_installements),
+                    "installmentsCount": 0 if doc.payment_periodicity == "One Time" else int(doc.nb_installements),
                     "approvalDate": approval_date_formatted,
                     "periodicType": periodic_type,
                     "aidAmount": float(doc.aid_amount),
