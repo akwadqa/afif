@@ -10,6 +10,7 @@
 - The `eo` reason is read in the shared `get_sanadi_failure_reason`, so registration approval errors show it too.
 - `test_scholarship_decision` now uses today's dates for its aid, because its fixed approval date is before the request's Sanadi creation date.
 - The tests call the hooks directly. Rollback of a blocked approval is Frappe's normal behaviour for a `ValidationError`, already covered by `test_sanadi_approval_failure`.
+- Review fix (PR #14): Sanadi sends the code as `ec` at the top level of its answer, and as `lookupKey` inside `eo`. The first version read `eo.ec`, so the reason showed `(None)`, and the tests did not catch it because their fake answer had `ec` inside `eo`. The reason now uses `ec`, then `eo.lookupKey`, and shows no brackets when both are missing. The fake answer is now Sanadi's real answer on Ben-Aid-2774.
 
 ## Open issues
 
@@ -18,5 +19,7 @@
   - After the revert (16/12/2026): `test_sanadi_aid_approval` 10 passed, `test_scholarship_decision` 19 passed.
   - `afif.api.test_scholarship_decision`: 19 passed.
   - `afif.tests.test_sanadi_approval_failure`: fails with "Workflow State transition not allowed from Draft to Accepted". It fails the same way on `master`, so it is a staging workflow problem, not this change.
+- **After the review fix (16/12/2026), on `afif.akwad.qa`:** `test_sanadi_aid_approval` 12 passed (4 of them failed before the fix, showing `(None)`), `test_scholarship_decision` 19 passed. `test_sanadi_approval_failure` still fails with the same workflow error, raised while the test sets up its registration, before any Sanadi code runs.
+- **Known limit:** `sanadi_creation_date` comes from the server's local time (`datetime.now()`). Between midnight and 3 AM Qatar time it can be one day ahead of Sanadi's UTC date, which would make the 3049 check one day stricter than Sanadi.
 - **Deploy needs** `migrate` (new field) and `bench restart` (sudo).
 - **Not changed here:** `new_aid_request` calls Sanadi on every save of an Approved aid, not only on the approval.
