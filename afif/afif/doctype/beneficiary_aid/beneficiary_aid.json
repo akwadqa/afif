@@ -216,7 +216,8 @@
    "fieldname": "approval_date",
    "fieldtype": "Date",
    "label": "Approval Date",
-   "read_only": 1
+   "mandatory_depends_on": "eval:doc.workflow_state == \"Under Processing\"",
+   "read_only_depends_on": "eval:doc.workflow_state ==\"Approved\""
   },
   {
    "depends_on": "eval: doc.workflow_state === \"Under Processing\" || doc.workflow_state === \"Approved\"",
@@ -288,7 +289,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-16 12:00:00.000000",
+ "modified": "2026-10-18 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Beneficiary Aid",

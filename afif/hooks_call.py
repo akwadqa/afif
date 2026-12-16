@@ -1566,7 +1566,7 @@ def set_committee_member(doc, method):
 
 def set_approval_date(doc, method):
     frappe.log_error("set_approval_date", doc.workflow_state)
-    if doc.workflow_state == "Approved" and doc.has_value_changed("workflow_state"):
+    if doc.workflow_state == "Approved" and not doc.approval_date:
         doc.approval_date = today()
 
 
