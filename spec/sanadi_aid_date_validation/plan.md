@@ -21,7 +21,7 @@ The 13 Sep approval date was an old value. `set_approval_date` fills the date on
    - the payment date is before the approval date (3045), or
    - the approval date is before the request's creation date in Sanadi (3049).
 3. A One Time aid always sends `installmentsCount = 0` (3081).
-4. The approval date is the day of approval, not an old value.
+4. The approval date stays a date that the team types. The date checks in requirement 2 block a wrong value.
 5. New messages are in English and Arabic. Each rule has a unit test that fails without the fix.
 
 ## Decisions
@@ -34,17 +34,16 @@ The 13 Sep approval date was an old value. `set_approval_date` fills the date on
 
   Decision: add a read-only `sanadi_creation_date` (Date) to Beneficiary Request. `new_subvention_request` sets it to the same date that it sends as `creationDate`. When it is empty (requests sent before this change), Afif skips the 3049 check, and Sanadi's real reason (decision 1) tells the user what to fix.
 - **Date checks** run at the start of `new_aid_request`, before the Sanadi authentication call. They raise `SanadiAidDateError` (a `frappe.ValidationError`), so the aid keeps its current state. A missing approval or payment date is blocked with a clear message too, instead of the current crash in `strptime`.
-- **Approval date:** when the aid moves to Approved, `set_approval_date` sets it to today, even if it has an old value. The field becomes read-only. Confirmed: the approval date is the day of approval, not a committee date entered by hand.
+- **Approval date:** unchanged. Users type it, it is mandatory in Under Processing, and `set_approval_date` fills today only when it is empty. A first version set it to today on approval and made it read-only. This was reverted, because the team enters this date by hand. Gap: for requests without a `sanadi_creation_date`, an old approval date still reaches Sanadi. Sanadi then refuses it with its real reason (3049), and nothing is saved.
 - **Installments:** `installmentsCount` is `0` when `payment_periodicity` is `One Time`, else `nb_installements`.
 
 ## Files
 
-- `afif/hooks_call.py`: `new_aid_request`, `set_approval_date`, `new_subvention_request`, new `SanadiAidDateError`.
+- `afif/hooks_call.py`: `new_aid_request`, `new_subvention_request`, new `SanadiAidDateError`.
 - `afif/afif/doctype/beneficiary_request/beneficiary_request.json`: `sanadi_creation_date`.
-- `afif/afif/doctype/beneficiary_aid/beneficiary_aid.json`: `approval_date` read-only.
 - `afif/translations/ar.csv`: Arabic messages.
 - `afif/tests/test_sanadi_aid_approval.py`: tests.
 
 ## Phases
 
-1. [Date checks, real reason, installments, approval date](phase-1-aid-dates.md)
+1. [Date checks, real reason, installments](phase-1-aid-dates.md)

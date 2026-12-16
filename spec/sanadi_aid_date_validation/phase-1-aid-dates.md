@@ -1,4 +1,4 @@
-# Phase 1: Date checks, real reason, installments, approval date
+# Phase 1: Date checks, real reason, installments
 
 ## Scope
 
@@ -14,7 +14,6 @@ Sanadi is faked, as in `test_sanadi_approval_failure.py`.
 - Missing approval or payment date: blocked with a clear message.
 - Sanadi returns an error with `eo`: the message shows `enName` (English) or `arName` (Arabic). Without `eo`, it shows `ms`.
 - One Time aid with `nb_installements = 3`: Sanadi gets `installmentsCount = 0`.
-- An old approval date is replaced by today when the aid is approved.
 - Sending a request to Sanadi sets `sanadi_creation_date`.
 
 Each test is checked to fail with the fix reverted.
