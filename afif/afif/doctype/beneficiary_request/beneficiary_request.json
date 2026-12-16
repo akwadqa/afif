@@ -16,6 +16,7 @@
   "approved_for_aid_date",
   "rejected_date",
   "request_date",
+  "sanadi_creation_date",
   "declaration",
   "medical_assistance_section",
   "medical_assistance",
@@ -691,6 +692,13 @@
    "read_only": 1
   },
   {
+   "description": "The date sent to Sanadi as the request's creation date. An aid's approval date cannot be before it.",
+   "fieldname": "sanadi_creation_date",
+   "fieldtype": "Date",
+   "label": "Sanadi Creation Date",
+   "read_only": 1
+  },
+  {
    "fieldname": "declaration",
    "fieldtype": "Attach",
    "label": "Beneficiary Declaration",
@@ -779,7 +787,7 @@
    "table_fieldname": "beneficiary_request"
   }
  ],
- "modified": "2026-10-29 12:00:00.000000",
+ "modified": "2026-12-16 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Beneficiary Request",
