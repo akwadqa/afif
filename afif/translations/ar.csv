@@ -5,3 +5,10 @@ authentication,المصادقة
 token validation,التحقق من رمز الدخول
 beneficiary registration,تسجيل المستفيد
 Sanadi did not return a token,لم يرجع سندي رمز الدخول
+Set the Approval Date and the Payment Date before you approve the aid.,حدد تاريخ الموافقة وتاريخ الصرف قبل الموافقة على المساعدة.
+"The Payment Date ({0}) cannot be before the Approval Date ({1}). Change the Payment Date, then approve the aid again.",لا يمكن أن يكون تاريخ الصرف ({0}) قبل تاريخ الموافقة ({1}). غيّر تاريخ الصرف، ثم وافق على المساعدة مرة أخرى.
+The Approval Date ({0}) cannot be before the date the request was created in Sanadi ({1}).,لا يمكن أن يكون تاريخ الموافقة ({0}) قبل تاريخ إنشاء الطلب في سندي ({1}).
+Sanadi refused the aid: {0},رفض سندي المساعدة: {0}
+Aid Request Failed,فشل طلب المساعدة
+Sanadi Creation Date,تاريخ الإنشاء في سندي
+The date sent to Sanadi as the request's creation date. An aid's approval date cannot be before it.,التاريخ المرسل إلى سندي كتاريخ إنشاء الطلب. لا يمكن أن يكون تاريخ موافقة المساعدة قبله.
