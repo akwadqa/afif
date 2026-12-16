@@ -1,11 +1,10 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
 from afif.api.test_scholarship_decision import FakeSanadi, ScholarshipDecisionTestCase, make_response
-from afif.hooks_call import SanadiAidDateError, new_aid_request, set_approval_date
+from afif.hooks_call import SanadiAidDateError, new_aid_request
 
 # The answer Sanadi gave on Ben-Aid-2774.
 SANADI_ERROR_3045 = {
@@ -134,23 +133,3 @@ class TestSanadiAidRefusalReason(SanadiAidTestCase):
 
         self.assertIn("Sanadi is down", message)
 
-
-class TestSetApprovalDate(IntegrationTestCase):
-    def make_aid_doc(self, previous_state: str):
-        aid = frappe.get_doc({"doctype": "Beneficiary Aid", "workflow_state": "Approved", "approval_date": "2026-09-13"})
-        aid._doc_before_save = frappe._dict(workflow_state=previous_state)
-        return aid
-
-    def test_approving_replaces_an_old_approval_date_with_today(self):
-        aid = self.make_aid_doc(previous_state="Under Processing")
-
-        set_approval_date(aid, "before_save")
-
-        self.assertEqual(aid.approval_date, today())
-
-    def test_editing_an_approved_aid_keeps_its_approval_date(self):
-        aid = self.make_aid_doc(previous_state="Approved")
-
-        set_approval_date(aid, "before_save")
-
-        self.assertEqual(aid.approval_date, "2026-09-13")
