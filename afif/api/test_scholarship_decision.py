@@ -20,6 +20,7 @@ from afif.api.test_scholarship import (
 )
 from afif.hooks_call import (
     SanadiRegistrationError,
+    SanadiRequestError,
     UnmappedAidLookupError,
     get_aid_lookup_parent_id,
     new_aid_request,
@@ -140,7 +141,8 @@ class TestScholarshipSupervisorDecision(ScholarshipDecisionTestCase):
     def test_sanadi_failure_while_accepting_changes_neither_document(self):
         cases = {
             "beneficiary call fails": ("aids/beneficiary", SanadiRegistrationError),
-            "authentication fails": ("auth/integration/login", SanadiRegistrationError),
+            # The request's active-request check logs in first, during validation.
+            "authentication fails": ("auth/integration/login", SanadiRequestError),
         }
         for case, (failing_endpoint, error) in cases.items():
             with self.subTest(case):
@@ -293,6 +295,7 @@ class TestScholarshipAidLookup(ScholarshipDecisionTestCase):
             aid_amount=15000,
             suggested_amount=15000,
             disbursement_decision="Scholarship aid",
+            has_value_changed=lambda fieldname: True,
         )
 
         new_aid_request(aid, "on_update")
