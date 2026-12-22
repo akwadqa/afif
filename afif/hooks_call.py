@@ -106,11 +106,107 @@ def get_sanadi_failure_reason(response):
     return f"HTTP {response.status_code}"
 
 
-def post_to_sanadi(step, **kwargs):
+# (connect, read) seconds, well below the web server's 120 s timeout.
+SANADI_TIMEOUT = (10, 30)
+
+
+class SanadiRequestError(frappe.ValidationError):
+    pass
+
+
+def throw_sanadi_request_error(step, reason, title=None):
+    log_sanadi_failure(step, reason)
+    frappe.throw(
+        _("Sanadi could not complete {0}: {1} Nothing was changed. Once the problem is fixed, try again.").format(
+            _(step), frappe.utils.escape_html(str(reason))
+        ),
+        SanadiRequestError,
+        title=title or _("Sanadi Request Failed"),
+    )
+
+
+def throw_sanadi_aid_error(step, reason):
+    throw_sanadi_request_error(step, reason, title=_("Aid Request Failed"))
+
+
+def log_sanadi_failure(step, reason):
+    # Deferred, so the log survives the rollback of the failed save.
+    frappe.log_error(f"Sanadi {step} failed", str(reason), defer_insert=True)
+
+
+def get_sanadi_json(response) -> dict:
     try:
-        return requests.post(verify=False, **kwargs)
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def post_to_sanadi(step, fail=throw_sanadi_error, **kwargs):
+    try:
+        return requests.post(verify=False, timeout=SANADI_TIMEOUT, **kwargs)
     except requests.RequestException as e:
-        throw_sanadi_error(step, e)
+        fail(step, e)
+
+
+def put_to_sanadi(step, fail, **kwargs):
+    try:
+        return requests.put(verify=False, timeout=SANADI_TIMEOUT, **kwargs)
+    except requests.RequestException as e:
+        fail(step, e)
+
+
+def get_sanadi_session(fail):
+    """Log in to Sanadi and return its base URL and a validated token.
+
+    The password stays in this function. Frappe writes the local variables of an uncaught
+    exception to Error Log, so the callers must not hold it.
+    """
+    base_url, qid, user_name, password = get_sanadi_integration_settings()
+
+    response = post_to_sanadi(
+        "authentication",
+        fail,
+        url=f"{base_url}eservices/api/v2/sanadi/auth/integration/login",
+        data=json.dumps({"userName": user_name, "userPassword": password, "qId": qid, "lang": "EN"}),
+        headers={"Content-Type": "application/json"},
+    )
+    if response.status_code != 200:
+        fail("authentication", get_sanadi_failure_reason(response))
+
+    token = (get_sanadi_json(response).get("rs") or {}).get("token")
+    if not token:
+        fail("authentication", _("Sanadi did not return a token"))
+
+    response = post_to_sanadi(
+        "token validation",
+        fail,
+        url=f"{base_url}eservices/api/v2/sanadi/auth/validate-token",
+        headers={"Accept": "application/json", "Content-Type": "application/json", "Authorization": token},
+    )
+    if response.status_code != 200:
+        fail("token validation", get_sanadi_failure_reason(response))
+
+    return base_url, token
+
+
+def keep_after_rollback(doctype, name, values):
+    """Write the values again if the save is rolled back.
+
+    Sanadi has already saved the record they point to. Losing them would make the retry create it
+    a second time in Sanadi.
+    """
+
+    def write_again():
+        frappe.db.set_value(doctype, name, values, update_modified=False)
+        commit_without_dropping_callbacks()
+
+    frappe.db.after_rollback.add(write_again)
+
+
+def commit_without_dropping_callbacks():
+    # frappe.db.commit() would clear the other after-rollback callbacks that are still queued.
+    frappe.db.sql("commit")
 
 
 def set_new_user_role_and_lang(doc, method):
@@ -496,6 +592,9 @@ def create_new_beneficiary(doc, method):
                     # No commit here: a scholarship approval accepts the registration and approves its
                     # request in one transaction, so a later failure must roll both back.
                     frappe.db.set_value("Beneficiaries Registration", doc.name, "ben_id", ben_id)
+                    # A scholarship approval then creates the request in Sanadi. If that fails, the
+                    # retry must update this beneficiary instead of creating it again.
+                    keep_after_rollback("Beneficiaries Registration", doc.name, {"ben_id": ben_id})
 
                 else:
                     reason = get_sanadi_failure_reason(response_ben)
@@ -876,159 +975,90 @@ def before_insert_request(doc, method):
     # doc.save(ignore_permissions=True)
 
 
+def needs_sanadi_request(doc) -> bool:
+    return bool(
+        doc.workflow_state == "Pending Specialist Approval"
+        and not doc.request_id
+        and doc.has_value_changed("workflow_state")
+    )
+
+
 def new_subvention_request(doc, method):
-    frappe.log_error("subvention_request")
-    if doc.workflow_state == "Pending Specialist Approval" and not doc.request_id:
-        # Get Sanadi Integration Settings
-        BASE_URL, QID, USER_NAME, PASSWORD = get_sanadi_integration_settings()
+    if not needs_sanadi_request(doc):
+        return
 
-        # Authentication
-        url = f"{BASE_URL}eservices/api/v2/sanadi/auth/integration/login"
-        headers = {
-            "Content-Type": "application/json"
-        }
-        body = {
-            "userName": USER_NAME,
-            "userPassword": PASSWORD,
-            "qId": QID,
-            "lang": "EN"
-        }
+    base_url, token = get_sanadi_session(throw_sanadi_request_error)
 
-        response_auth = requests.post(url=url, data=json.dumps(body), headers=headers, verify=False)
+    creation_date = datetime.now().strftime("%Y-%m-%d")
+    aid_lookup_parent_id, aid_lookup_id = get_aid_lookup_parent_id(doc)
+    body = {
+        "creationDate": creation_date,
+        "benId": frappe.get_value("Beneficiaries Registration", doc.beneficiaries, "ben_id"),
+        "requestChannel": 1,
+        "requestedAidAmount": doc.requested_amount,
+        "requestSummary": doc.request_summary,
+        "aidLookupId": aid_lookup_id,
+        "aidLookupParentId": aid_lookup_parent_id,
+    }
+    response = post_to_sanadi(
+        "request creation",
+        throw_sanadi_request_error,
+        url=f"{base_url}eservices/api/v2/sanadi/aids/subvention-request",
+        headers={"Content-Type": "application/json", "Authorization": token},
+        data=json.dumps(body),
+    )
+    if response.status_code != 200:
+        throw_sanadi_request_error("request creation", get_sanadi_failure_reason(response))
 
-        if response_auth.status_code == 200:
-            msg = f"Authentication response success: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
+    result = get_sanadi_json(response).get("rs")
+    if not isinstance(result, dict) or not result.get("id"):
+        throw_sanadi_request_error("request creation", _("Sanadi did not return the request id"))
 
-            # Validate Token
-            url = f"{BASE_URL}eservices/api/v2/sanadi/auth/validate-token"
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": response_auth.json().get('rs').get('token')
-            }
+    values = {
+        "request_id": result["id"],
+        "request_serial": result.get("requestSerial"),
+        "request_fullserial": result.get("requestFullSerial"),
+        "sanadi_creation_date": creation_date,
+    }
+    frappe.db.set_value("Beneficiary Request", doc.name, values)
+    doc.update(values)
+    keep_after_rollback("Beneficiary Request", doc.name, values)
 
-            response_val = requests.post(url=url, headers=headers, verify=False)
-
-            if response_val.status_code == 200:
-                msg = f"Validate response success: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-
-                # save new request
-                url = f"{BASE_URL}eservices/api/v2/sanadi/aids/subvention-request"
-                headers = {
-                    "Content-Type": "application/json",
-                    "Authorization": response_auth.json().get('rs').get('token')
-                }
-
-                # Get the current date and time in the UTC timezone
-                now = datetime.now()
-                # # Subtract one day from the current date
-                # one_day_ago = now - timedelta(days=1)
-                # # Format the date and time as a string in the desired format
-                # formatted_date_time = one_day_ago.strftime("%Y-%m-%dT%H:%M:%S.%f%z")
-                # formatted_date_time = now.strftime("%Y-%m-%dT%H:%M:%S.%f%z")
-                formatted_date = now.strftime("%Y-%m-%d")
-
-                aid_lookup_parent_id, aid_lookup_id = get_aid_lookup_parent_id(doc)
-                
-                body = {
-                    "creationDate": formatted_date,  
-                    "benId": frappe.get_value("Beneficiaries Registration", doc.beneficiaries, "ben_id"),
-                    "requestChannel": 1, 
-                    "requestedAidAmount": doc.requested_amount, 
-                    "requestSummary": doc.request_summary, 
-                    "aidLookupId": aid_lookup_id, 
-                    "aidLookupParentId": aid_lookup_parent_id
-                }
-                
-
-                response_req = requests.post(url=url, headers=headers, data=json.dumps(body), verify=False)
-
-                if response_req.status_code == 200:
-                    msg = f"Subvention response success: {response_req.json()}"
-
-                    # subvention_request_id = response_req.json().get('rs').get('id')
-                    # query = f"""update `tabBeneficiary Request` set `request_id`={subvention_request_id}
-                    #     where name="{doc.name}" """
-                    # frappe.db.sql(query)
-                    # frappe.db.commit()
-
-                    # subvention_request_serial = response_req.json().get('rs').get('requestSerial')
-                    # query = f"""update `tabBeneficiary Request` set `request_serial`={subvention_request_serial}
-                    #     where name="{doc.name}" """
-                    # frappe.db.sql(query)
-                    # frappe.db.commit()
-
-                    # subvention_request_full_serial = response_req.json().get('rs').get('requestFullSerial')
-                    # query = f"""update `tabBeneficiary Request` set `request_fullserial`='{subvention_request_full_serial}'
-                    #     where name="{doc.name}" """
-                    # frappe.db.sql(query)
-                    # frappe.db.commit()
-
-                    subvention_request_id = response_req.json().get('rs').get('id')
-                    subvention_request_serial = response_req.json().get('rs').get('requestSerial')
-                    subvention_request_full_serial = response_req.json().get('rs').get('requestFullSerial')
-
-                    query = f"""
-                        update `tabBeneficiary Request` 
-                        set `request_id`={subvention_request_id}, `request_serial`={subvention_request_serial}, `request_fullserial`='{subvention_request_full_serial}', `sanadi_creation_date`='{formatted_date}'
-                        where name="{doc.name}" """
-                    frappe.db.sql(query)
-                    frappe.db.commit()
+    upload_declaration_to_sanadi(doc, base_url, token, result["id"])
 
 
-                    # attachment
-                    url = f"{BASE_URL}eservices/api/v2/sanadi/aids/sanadi-attachment"
-                    headers = {
-                        "Authorization": response_auth.json().get('rs').get('token')
-                    }
+def upload_declaration_to_sanadi(doc, base_url, token, request_id):
+    """Only warn on a failure: Sanadi already has the request, and blocking would lose its id."""
+    try:
+        file_path = get_file_path(doc.declaration)
+        with open(file_path, "rb") as file:
+            file_content = file.read()
 
-                    file_path = get_file_path(doc.declaration)
-                    with open(file_path, 'rb') as file:
-                        file_content = file.read()
+        response = requests.post(
+            url=f"{base_url}eservices/api/v2/sanadi/aids/sanadi-attachment",
+            headers={"Authorization": token},
+            data={
+                "entity": json.dumps(
+                    {"attachmentType": 3, "requestId": request_id, "documentTitle": "Beneficiary Declaration"}
+                )
+            },
+            files={"content": (file_path, file_content)},
+            verify=False,
+            timeout=SANADI_TIMEOUT,
+        )
+        reason = None if response.status_code == 200 else get_sanadi_failure_reason(response)
+    except (OSError, TypeError, requests.RequestException) as e:
+        reason = str(e)
 
-                    data = {
-                        "entity": json.dumps({
-                            "attachmentType": 3,
-                            "requestId": subvention_request_id,
-                            "documentTitle": "Beneficiary Declaration"
-                        })  # Entity JSON object as a string
-                    }
-                    
-                    files = {
-                        "content": (file_path, file_content)  # Binary file content
-                    }
-
-                    response_attach = requests.post(url=url, headers=headers, data=data, files=files, verify=False)
-
-                    if response_attach.status_code == 200:
-                        msg = f"Attachment response success: {response_attach.json()}"
-                        frappe.log_error("attachment response", msg)
-                    else:
-                        msg = f"Attachment response fail: {response_attach.json()}"
-                        frappe.log_error("attachment response", msg)
-
-
-                else:
-                    msg = f"Subvention response fail: {response_req.json()}"
-                    frappe.log_error("subvention response", msg)
-                
-            else:
-                msg = f"Validate response fail: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-
-        else:
-            msg = f"Authentication response fail: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
-
-    # elif doc.workflow_state == "Rejected by Supervisor":
-    #     frappe.sendmail(
-    #         recipients=frappe.get_value("Beneficiaries Registration", doc.beneficiaries, "email"),
-    #         subject="AFIF - Beneficiary Request",
-    #         message="Status - Rejected by Supervisor"
-    #     )
-
+    if reason:
+        log_sanadi_failure("declaration upload", f"{doc.name}: {reason}")
+        frappe.msgprint(
+            _(
+                "The request was created in Sanadi, but its declaration could not be uploaded: {0} Upload the declaration in the Sanadi portal."
+            ).format(frappe.utils.escape_html(str(reason))),
+            title=_("Declaration Not Uploaded"),
+            indicator="orange",
+        )
 
 
 class UnmappedAidLookupError(frappe.ValidationError):
@@ -1272,87 +1302,37 @@ def get_aid_lookup_parent_id(doc):
 
 
 
+SANADI_REQUEST_DECISIONS = {
+    "Approved": ("approve", "request approval", "Approved"),
+    "Rejected": ("cancel", "request cancellation", "Rejected"),
+}
+
+
 def update_subvention_request_status(doc, method):
-    frappe.log_error("update subvention_request status")
+    if doc.workflow_state not in SANADI_REQUEST_DECISIONS or not doc.has_value_changed("workflow_state"):
+        return
 
-    if doc.workflow_state == "Rejected" or doc.workflow_state == "Approved":
-        # Get Sanadi Integration Settings
-        BASE_URL, QID, USER_NAME, PASSWORD = get_sanadi_integration_settings()
+    endpoint, step, reason = SANADI_REQUEST_DECISIONS[doc.workflow_state]
+    if not doc.request_id:
+        if doc.workflow_state == "Rejected":
+            # Nothing to cancel in Sanadi.
+            return
+        frappe.throw(
+            _("This request does not exist in Sanadi, so it cannot be approved. Contact the system administrator."),
+            SanadiRequestError,
+            title=_("Sanadi Request Failed"),
+        )
 
-        # Authentication
-        url = f"{BASE_URL}eservices/api/v2/sanadi/auth/integration/login"
-        headers = {
-            "Content-Type": "application/json"
-        }
-        body = {
-            "userName": USER_NAME,
-            "userPassword": PASSWORD,
-            "qId": QID,
-            "lang": "EN"
-        }
-
-        response_auth = requests.post(url=url, data=json.dumps(body), headers=headers, verify=False)
-
-        if response_auth.status_code == 200:
-            msg = f"Authentication response success: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
-
-            # Validate Token
-            url = f"{BASE_URL}eservices/api/v2/sanadi/auth/validate-token"
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": response_auth.json().get('rs').get('token')
-            }
-
-            response_val = requests.post(url=url, headers=headers, verify=False)
-
-            if response_val.status_code == 200:
-                msg = f"Validate response success: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-
-                # update request status
-                if doc.workflow_state == "Rejected":
-                    url = f"{BASE_URL}eservices/api/v2/sanadi/aids/subvention-request/cancel"
-                elif doc.workflow_state == "Approved":
-                    url = f"{BASE_URL}eservices/api/v2/sanadi/aids/subvention-request/approve"
-                headers = {
-                    "Content-Type": "application/json",
-                    "Authorization": response_auth.json().get('rs').get('token')
-                }
-                body = {
-                    "requestId": doc.request_id,
-                    "reason": "Approved" if doc.workflow_state == "Approved" else "Rejected"
-                }
-                frappe.log_error("body", body)
-
-                response_put_status = requests.put(url=url, headers=headers, data=json.dumps(body), verify=False)
-
-                if response_put_status.status_code == 200:
-                    msg = f"Update status response success: {response_put_status.json()}"
-                    frappe.log_error("update status response", msg)
-
-                else:
-                    msg = f"Update status response fail: {response_put_status.json()}"
-                    frappe.log_error("update status response", msg)
-
-            else:
-                msg = f"Validate response fail: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-
-        else:
-            msg = f"Authentication response fail: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
-
-    # if doc.workflow_state == "Rejected":
-    #     frappe.sendmail(
-    #         recipients=frappe.get_value("Beneficiaries Registration", doc.beneficiaries, "email"),
-    #         subject="AFIF - Beneficiary Request",
-    #         message="Status - Rejected"
-    #     )
-
-
-            
+    base_url, token = get_sanadi_session(throw_sanadi_request_error)
+    response = put_to_sanadi(
+        step,
+        throw_sanadi_request_error,
+        url=f"{base_url}eservices/api/v2/sanadi/aids/subvention-request/{endpoint}",
+        headers={"Content-Type": "application/json", "Authorization": token},
+        data=json.dumps({"requestId": doc.request_id, "reason": reason}),
+    )
+    if response.status_code != 200:
+        throw_sanadi_request_error(step, get_sanadi_failure_reason(response))
 
 
 # def set_suggested_amount(doc, method):
@@ -1421,109 +1401,62 @@ def throw_aid_date_error(message):
 
 
 def new_aid_request(doc, method):
-    frappe.log_error("new aid request")
-    if doc.workflow_state == "Approved":
-        validate_aid_dates(doc)
+    if doc.workflow_state != "Approved" or not doc.has_value_changed("workflow_state"):
+        return
 
-        # Get Sanadi Integration Settings
-        BASE_URL, QID, USER_NAME, PASSWORD = get_sanadi_integration_settings()
+    validate_aid_dates(doc)
 
-        # Authentication
-        url = f"{BASE_URL}eservices/api/v2/sanadi/auth/integration/login"
-        headers = {
-            "Content-Type": "application/json"
-        }
-        body = {
-            "userName": USER_NAME,
-            "userPassword": PASSWORD,
-            "qId": QID,
-            "lang": "EN"
-        }
+    request_doc = frappe.get_doc("Beneficiary Request", doc.beneficiary_request)
+    if not request_doc.request_id:
+        frappe.throw(
+            _("The request {0} does not exist in Sanadi, so its aid cannot be approved. Contact the system administrator.").format(
+                request_doc.name
+            ),
+            SanadiRequestError,
+            title=_("Aid Request Failed"),
+        )
 
-        response_auth = requests.post(url=url, data=json.dumps(body), headers=headers, verify=False)
+    aid_lookup_parent_id, aid_lookup_id = get_aid_lookup_parent_id(request_doc)
+    doner_id = get_doner_id(doc)
+    periodic_type = get_periodic_type(doc.payment_periodicity)
+    payment_date = datetime.strptime(str(doc.payment_date), "%Y-%m-%d").strftime("%Y-%m-%dT%H:%M:%SZ")
+    approval_date = datetime.strptime(str(doc.approval_date), "%Y-%m-%d").strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        if response_auth.status_code == 200:
-            msg = f"Authentication response success: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
+    body = {
+        "subventionRequestId": int(request_doc.request_id),
+        "aidLookupId": aid_lookup_id,
+        "aidLookupParentId": aid_lookup_parent_id,
+        "donorId": doner_id,
+        "installmentsCount": 0 if doc.payment_periodicity == "One Time" else int(doc.nb_installements),
+        "approvalDate": approval_date,
+        "periodicType": periodic_type,
+        "aidAmount": float(doc.aid_amount),
+        "aidSuggestedAmount": int(doc.suggested_amount),
+        "aidDescription": doc.disbursement_decision,
+        "aidStartPayDate": payment_date,
+    }
+    frappe.log_error("body", body)
 
-            # Validate Token
-            url = f"{BASE_URL}eservices/api/v2/sanadi/auth/validate-token"
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": response_auth.json().get('rs').get('token')
-            }
+    base_url, token = get_sanadi_session(throw_sanadi_aid_error)
+    response_aid = post_to_sanadi(
+        "aid creation",
+        throw_sanadi_aid_error,
+        url=f"{base_url}eservices/api/v2/sanadi/aids/subvention-aid",
+        headers={"Content-Type": "application/json", "Authorization": token},
+        data=json.dumps(body),
+    )
 
-            response_val = requests.post(url=url, headers=headers, verify=False)
+    if response_aid.status_code == 200:
+        frappe.log_error("aid response", f"Aid response success: {get_sanadi_json(response_aid)}")
+        return
 
-            if response_val.status_code == 200:
-                msg = f"Validate response success: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-
-                # aid request
-                url = f"{BASE_URL}eservices/api/v2/sanadi/aids/subvention-aid"
-                headers = {
-                    "Content-Type": "application/json",
-                    "Authorization": response_auth.json().get('rs').get('token')
-                }
-
-                request_doc = frappe.get_doc("Beneficiary Request", doc.beneficiary_request)
-                aid_lookup_parent_id, aid_lookup_id = get_aid_lookup_parent_id(request_doc)
-                doner_id = get_doner_id(doc)
-                periodic_type = get_periodic_type(doc.payment_periodicity)
-
-                payment_date = str(doc.payment_date)
-                payment_date = datetime.strptime(payment_date, "%Y-%m-%d")
-                # Convert the datetime object to the desired format "YYYY-  MM-DDTHH:mm:ssZ"
-                payment_date_formatted = payment_date.strftime("%Y-%m-%dT%H:%M:%SZ")
-                
-                approval_date = str(doc.approval_date)
-                approval_date = datetime.strptime(approval_date, "%Y-%m-%d")
-                # Convert the datetime object to the desired format "YYYY-MM-DDTHH:mm:ssZ"
-                approval_date_formatted = approval_date.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-                body = {
-                    "subventionRequestId": int(request_doc.request_id),
-                    "aidLookupId": aid_lookup_id,
-                    "aidLookupParentId": aid_lookup_parent_id,
-                    "donorId": doner_id,
-                    "installmentsCount": 0 if doc.payment_periodicity == "One Time" else int(doc.nb_installements),
-                    "approvalDate": approval_date_formatted,
-                    "periodicType": periodic_type,
-                    "aidAmount": float(doc.aid_amount),
-                    "aidSuggestedAmount": int(doc.suggested_amount),
-                    "aidDescription": doc.disbursement_decision,
-                    "aidStartPayDate": payment_date_formatted
-                }
-                frappe.log_error("body", body)
-
-                response_aid = requests.post(url=url, headers=headers, data=json.dumps(body), verify=False)
-
-                if response_aid.status_code == 200:
-                    msg = f"Aid response success: {response_aid.json()}"
-                    frappe.log_error("aid response", msg)
-
-                else:
-                    msg = f"Aid response fail: {response_aid.json()}"
-                    frappe.log_error("aid response", msg)
-
-                    frappe.throw(
-                        _("Sanadi refused the aid: {0}").format(
-                            frappe.utils.escape_html(get_sanadi_failure_reason(response_aid))
-                        ),
-                        title=_("Aid Request Failed"),
-                    )
-
-            else:
-                msg = f"Validate response fail: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-                frappe.throw("Sanadi token validation failed", title="Aid Request Failed")
-
-        else:
-            msg = f"Authentication response fail: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
-            frappe.throw("Sanadi authentication failed", title="Aid Request Failed")
-
+    reason = get_sanadi_failure_reason(response_aid)
+    log_sanadi_failure("aid creation", reason)
+    frappe.throw(
+        _("Sanadi refused the aid: {0}").format(frappe.utils.escape_html(reason)),
+        SanadiRequestError,
+        title=_("Aid Request Failed"),
+    )
 
 
 def get_doner_id(doc):
@@ -1823,78 +1756,31 @@ def clear_attachment_fields(beneficiary_name):
 
 
 def validate_subvention_request(doc, method):
-    if doc.workflow_state == "Pending Specialist Approval" and not doc.request_id:
-        # Get Sanadi Integration Settings
-        BASE_URL, QID, USER_NAME, PASSWORD = get_sanadi_integration_settings()
+    if not needs_sanadi_request(doc):
+        return
 
-        # Authentication
-        url = f"{BASE_URL}eservices/api/v2/sanadi/auth/integration/login"
-        headers = {
-            "Content-Type": "application/json"
-        }
-        body = {
-            "userName": USER_NAME,
-            "userPassword": PASSWORD,
-            "qId": QID,
-            "lang": "EN"
-        }
-
-        response_auth = requests.post(url=url, data=json.dumps(body), headers=headers, verify=False)
-
-        if response_auth.status_code == 200:
-            msg = f"Authentication response success: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
-
-            # Validate Token
-            url = f"{BASE_URL}eservices/api/v2/sanadi/auth/validate-token"
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": response_auth.json().get('rs').get('token')
+    base_url, token = get_sanadi_session(throw_sanadi_request_error)
+    response = post_to_sanadi(
+        "active request check",
+        throw_sanadi_request_error,
+        url=f"{base_url}eservices/api/v2/sanadi/aids/subvention-request/search",
+        headers={"Content-Type": "application/json", "Authorization": token},
+        data=json.dumps(
+            {
+                "status": 2,
+                "beneficiary": {
+                    "benPrimaryIdNumber": frappe.get_value(
+                        "Beneficiaries Registration", doc.beneficiaries, "ben_primary_idnumber"
+                    )
+                },
             }
+        ),
+    )
+    if response.status_code != 200:
+        throw_sanadi_request_error("active request check", get_sanadi_failure_reason(response))
 
-            response_val = requests.post(url=url, headers=headers, verify=False)
-
-            if response_val.status_code == 200:
-                msg = f"Validate response success: {response_val.json()}"
-                frappe.log_error("validate response", msg)
- 
-                # active requests
-                url = f"{BASE_URL}eservices/api/v2/sanadi/aids/subvention-request/search"
-                headers = {
-                    "Content-Type": "application/json",
-                    "Authorization": response_auth.json().get('rs').get('token')
-                }
-                body = {
-                    "status": 2,
-                    "beneficiary": {
-                        "benPrimaryIdNumber": frappe.get_value("Beneficiaries Registration", doc.beneficiaries, "ben_primary_idnumber")
-                    }
-                }
-                response_req = requests.post(url=url, data=json.dumps(body), headers=headers, verify=False)
-
-                if response_req.status_code == 200:
-                    msg = f"Active requests response success: {response_req.json()}"
-                    frappe.log_error("active requests response", msg)
-
-                    if response_req.json().get('count') > 0:
-                        frappe.throw('The beneficiary already has an active request.')
-                
-                else:
-                    msg = f"Active requests response fail: {response_req.json()}"
-                    frappe.log_error("active requests response", msg)
-                    frappe.throw("Active requests search failed.")
-
-            else:
-                msg = f"Validate response fail: {response_val.json()}"
-                frappe.log_error("validate response", msg)
-
-        else:
-            msg = f"Authentication response fail: {response_auth.json()}"
-            frappe.log_error("authentication response", msg)
-
-
-
+    if (get_sanadi_json(response).get("count") or 0) > 0:
+        frappe.throw(_("The beneficiary already has an active request."), SanadiRequestError)
 
 
 def set_date_fields(doc, method):
