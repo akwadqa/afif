@@ -58,6 +58,8 @@ class SanadiAidTestCase(ScholarshipDecisionTestCase):
                 "aid_amount": 7000,
                 "suggested_amount": 7000,
                 "disbursement_decision": "Tuition fees",
+                # new_aid_request only sends an aid whose status just changed to Approved.
+                "has_value_changed": lambda fieldname: True,
                 **values,
             }
         )

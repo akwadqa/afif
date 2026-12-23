@@ -12,3 +12,16 @@ Sanadi refused the aid: {0},رفض سندي المساعدة: {0}
 Aid Request Failed,فشل طلب المساعدة
 Sanadi Creation Date,تاريخ الإنشاء في سندي
 The date sent to Sanadi as the request's creation date. An aid's approval date cannot be before it.,التاريخ المرسل إلى سندي كتاريخ إنشاء الطلب. لا يمكن أن يكون تاريخ موافقة المساعدة قبله.
+"Sanadi could not complete {0}: {1} Nothing was changed. Once the problem is fixed, try again.",لم يتمكن سندي من إتمام {0}: {1} لم يتم تغيير أي شيء. بعد حل المشكلة، حاول مرة أخرى.
+Sanadi Request Failed,فشل الطلب في سندي
+active request check,التحقق من الطلبات النشطة
+request creation,إنشاء الطلب
+request approval,الموافقة على الطلب
+request cancellation,إلغاء الطلب
+aid creation,إنشاء المساعدة
+Sanadi did not return the request id,لم يرجع سندي رقم الطلب
+The beneficiary already has an active request.,لدى المستفيد طلب نشط بالفعل.
+"This request does not exist in Sanadi, so it cannot be approved. Contact the system administrator.",هذا الطلب غير موجود في سندي، لذلك لا يمكن الموافقة عليه. تواصل مع مسؤول النظام.
+"The request {0} does not exist in Sanadi, so its aid cannot be approved. Contact the system administrator.",الطلب {0} غير موجود في سندي، لذلك لا يمكن الموافقة على مساعدته. تواصل مع مسؤول النظام.
+"The request was created in Sanadi, but its declaration could not be uploaded: {0} Upload the declaration in the Sanadi portal.",تم إنشاء الطلب في سندي، لكن تعذر رفع الإقرار: {0} ارفع الإقرار من خلال بوابة سندي.
+Declaration Not Uploaded,لم يتم رفع الإقرار
