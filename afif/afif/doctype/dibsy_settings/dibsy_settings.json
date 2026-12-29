@@ -110,7 +110,7 @@
    "label": "Test Merchant ID"
   },
   {
-   "description": "Dibsy public key, used by the Dibsy.JS card form for recurring donations.",
+   "description": "Dibsy public key (starts with pk_), sent to every visitor by the card form of recurring donations. Never enter the secret key here.",
    "fieldname": "test_api_key",
    "fieldtype": "Password",
    "label": "Test API Key"
@@ -137,7 +137,7 @@
    "label": "Production Merchant ID"
   },
   {
-   "description": "Dibsy public key, used by the Dibsy.JS card form for recurring donations.",
+   "description": "Dibsy public key (starts with pk_), sent to every visitor by the card form of recurring donations. Never enter the secret key here.",
    "fieldname": "production_api_key",
    "fieldtype": "Password",
    "label": "Production API Key"
@@ -235,7 +235,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-29 15:00:00.000000",
+ "modified": "2026-12-29 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Dibsy Settings",

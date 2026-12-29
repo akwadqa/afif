@@ -6,9 +6,22 @@ from frappe import _
 from frappe.model.document import Document
 
 
+# Every visitor receives the public key, so anything else saved in its field must never be sent
+PUBLIC_KEY_PREFIX = "pk_"
+
+
 class DibsySettings(Document):
 	def validate(self):
 		self.get_retry_after_days()
+		self.validate_public_key()
+
+	def validate_public_key(self):
+		if frappe.utils.cint(self.enable_recurring) and not self.get_public_key():
+			frappe.throw(
+				_("Recurring donations need the Dibsy public key, which starts with {0}, in {1}.").format(
+					PUBLIC_KEY_PREFIX, _(self.meta.get_label(self.get_public_key_field()))
+				)
+			)
 
 	def is_live(self):
 		return self.environment == "Production"
@@ -28,9 +41,15 @@ class DibsySettings(Document):
 		return key
 
 	def get_public_key(self):
-		"""The Dibsy.JS public key, kept in the API key fields. Public by design: the card form needs it."""
-		fieldname = "production_api_key" if self.is_live() else "test_api_key"
-		return (self.get_password(fieldname, raise_exception=False) or "").strip()
+		"""
+		The Dibsy.JS public key, kept in the API key fields. Public by design: the card form needs it.
+		Empty when the field holds something else, such as a secret key saved there by mistake.
+		"""
+		key = (self.get_password(self.get_public_key_field(), raise_exception=False) or "").strip()
+		return key if key.startswith(PUBLIC_KEY_PREFIX) else ""
+
+	def get_public_key_field(self):
+		return "production_api_key" if self.is_live() else "test_api_key"
 
 	def is_recurring_enabled(self):
 		return bool(int(self.is_enabled or 0) and int(self.enable_recurring or 0) and self.get_public_key())

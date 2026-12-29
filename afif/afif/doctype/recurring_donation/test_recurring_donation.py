@@ -7,6 +7,7 @@ import frappe
 import requests
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, getdate
+from frappe.utils.password import set_encrypted_password
 
 from afif import dibsy, recurring
 from afif.afif.doctype.donation_project.donation_project import ProjectClosedError, credit_donation
@@ -622,6 +623,15 @@ class TestCreateRecurringDonation(RecurringTestCase):
 		for secret in ("tk_new_token", "ct_created", "card_token", "dibsy_customer_id"):
 			self.assertNotIn(secret, dumped)
 		self.assertEqual(responses[1], {"enabled": True, "public_key": "pk_test_123"})
+
+	def test_a_secret_key_in_the_public_key_field_is_never_sent(self):
+		from afif.donation_api import get_recurring_config
+
+		set_encrypted_password("Dibsy Settings", "Dibsy Settings", "sk_live_123", "test_api_key")
+
+		self.assertEqual(get_recurring_config(), {"enabled": False})
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_single("Dibsy Settings").validate()
 
 	def test_one_off_donation_is_unchanged(self):
 		from afif.donation_api import create_donation
