@@ -24,6 +24,7 @@ def run_daily_jobs():
 	"""Called by the 09:00 cron. Charging calls Dibsy once per subscription, so it runs on the long queue."""
 	frappe.enqueue("afif.recurring.charge_due_subscriptions", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.send_charge_reminders", queue="long", timeout=3600)
+	frappe.enqueue("afif.recurring.send_expiry_warnings", queue="long", timeout=3600)
 
 
 def charge_due_subscriptions(limit=500):
@@ -238,11 +239,36 @@ MESSAGES.update(
 	}
 )
 
-# The button of an email, and the label of its next date, for messages that have them
+MESSAGES["card_expiring"] = {
+	"en": {
+		"subject": "The card for your {frequency} donation is expiring",
+		"body": "Dear {name}, the card you use for your {frequency} donation of {amount} for {project} "
+		"expires on {date}, before the next charge. When it expires, the donation will stop. "
+		"To keep donating, please subscribe again with a new card.",
+		"sms": "{organization}: your card expires on {date}, before the next charge of your {frequency} "
+		"donation for {project}. To keep donating, subscribe again with a new card: {donate_url}",
+	},
+	"ar": {
+		"subject": "بطاقة تبرعك {frequency} على وشك الانتهاء",
+		"body": "عزيزي {name}، تنتهي صلاحية البطاقة التي تستخدمها لتبرعك {frequency} بمبلغ {amount} لمشروع "
+		"{project} بتاريخ {date}، أي قبل الخصم القادم، وعندها سيتوقف التبرع. لمواصلة التبرع، يرجى "
+		"الاشتراك من جديد ببطاقة أخرى.",
+		"sms": "{organization}: تنتهي صلاحية بطاقتك بتاريخ {date} قبل الخصم القادم لتبرعك {frequency} "
+		"لمشروع {project}. لمواصلة التبرع اشترك من جديد ببطاقة أخرى: {donate_url}",
+	},
+}
+
+# The button of an email, and the labels of its dates, for messages that have them
 ACTIONS = {
 	"failed": {"url": "donate_url", "en": "Donate again", "ar": "تبرّع من جديد"},
 	"step_up": {"url": "checkout_url", "en": "Confirm the payment", "ar": "تأكيد الدفع"},
 	"charge_failed": {"next_label": "retry_date"},
+	"card_expiring": {
+		"url": "donate_url",
+		"en": "Subscribe with a new card",
+		"ar": "الاشتراك ببطاقة جديدة",
+		"date_label": "card_expires",
+	},
 }
 # Dibsy's failureMessage is English only, so donors get these instead, by failure code. Codes that
 # are about us, or that could alarm the donor, get the general sentence.
@@ -293,6 +319,7 @@ DETAIL_LABELS = {
 		"reference": "Reference",
 		"next_date": "Next charge",
 		"retry_date": "Next try",
+		"card_expires": "Card expires",
 		"card": "Card",
 		"manage": "Manage your donation",
 	},
@@ -304,10 +331,42 @@ DETAIL_LABELS = {
 		"reference": "المرجع",
 		"next_date": "موعد الخصم القادم",
 		"retry_date": "المحاولة القادمة",
+		"card_expires": "تنتهي البطاقة",
 		"card": "البطاقة",
 		"manage": "إدارة تبرعك",
 	},
 }
+
+
+def send_expiry_warnings():
+	"""
+	Warn donors whose card expires before their next charge, which would then fail and stop the
+	donation. expiry_warned_for holds the expiry date warned about, so each card is warned about once.
+	"""
+	subscriptions = frappe.get_all(
+		"Recurring Donation",
+		filters={"status": "Active", "next_charge_date": ("is", "set")},
+		pluck="name",
+	)
+	summary = {"sent": [], "errors": []}
+	for name in subscriptions:
+		try:
+			subscription = frappe.get_doc("Recurring Donation", name)
+			expires_on = subscription.card_expires_on()
+			if not expires_on or expires_on >= getdate(subscription.next_charge_date):
+				continue
+			if subscription.expiry_warned_for and getdate(subscription.expiry_warned_for) == expires_on:
+				continue
+			notify(subscription, "card_expiring", date=expires_on, next_date=subscription.next_charge_date)
+			subscription.db_set("expiry_warned_for", expires_on)
+			frappe.db.commit()
+		except Exception:  # noqa: BLE001 - one bad subscription must not stop the rest of the batch
+			frappe.db.rollback()
+			frappe.log_error(title=f"Card expiry warning failed for {name}", message=frappe.get_traceback())
+			summary["errors"].append(name)
+			continue
+		summary["sent"].append(name)
+	return summary
 
 
 def queue_receipt(donation):
@@ -449,7 +508,7 @@ def _render(
 		(labels["frequency"], frequency),
 	]
 	if date:
-		details.append((labels["date"], values["date"]))
+		details.append((labels[ACTIONS.get(kind, {}).get("date_label", "date")], values["date"]))
 	if reference:
 		details.append((labels["reference"], reference))
 	if subscription.card_last4:

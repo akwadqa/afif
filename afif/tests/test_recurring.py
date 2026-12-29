@@ -413,3 +413,54 @@ class TestFailureNotices(SchedulerTestCase):
 			summary = recurring.send_charge_reminders()
 
 		self.assertNotIn(subscription.name, summary["sent"])
+
+
+class TestExpiryWarnings(SchedulerTestCase):
+	def run_job(self):
+		with patch.object(frappe.db, "rollback"):
+			return recurring.send_expiry_warnings()
+
+	def with_card(self, next_charge_date, card_expiry=None, token_expires_at=None):
+		subscription = self.due_subscription(next_charge_date)
+		subscription.db_set({"card_expiry": card_expiry, "token_expires_at": token_expires_at})
+		return subscription
+
+	def test_card_valid_through_the_end_of_its_month(self):
+		subscription = self.with_card("2030-01-31", card_expiry="12/29", token_expires_at="2031-01-01")
+		self.assertEqual(self.subscription(subscription).card_expires_on(), getdate("2029-12-31"))
+
+		subscription.db_set("token_expires_at", "2029-11-15")
+		self.assertEqual(self.subscription(subscription).card_expires_on(), getdate("2029-11-15"))
+
+		subscription.db_set({"card_expiry": "bad", "token_expires_at": None})
+		self.assertIsNone(self.subscription(subscription).card_expires_on())
+
+	def test_warns_once_when_the_card_expires_before_the_next_charge(self):
+		expiring = self.with_card(add_days(getdate(), 20), token_expires_at=add_days(getdate(), 10))
+		fine = self.with_card(add_days(getdate(), 20), token_expires_at=add_days(getdate(), 20))
+
+		first = self.run_job()
+		second = self.run_job()
+
+		self.assertIn(expiring.name, first["sent"])
+		self.assertNotIn(fine.name, first["sent"])
+		self.assertNotIn(expiring.name, second["sent"])
+		self.assertEqual(self.subscription(expiring).expiry_warned_for, add_days(getdate(), 10))
+		emails = [
+			c.kwargs for c in self.sendmail.call_args_list if c.kwargs["reference_name"] == expiring.name
+		]
+		self.assertEqual(len(emails), 1)
+		self.assertIn("expiring", emails[0]["subject"])
+
+	def test_a_new_expiry_date_is_warned_about_again(self):
+		subscription = self.with_card(add_days(getdate(), 20), token_expires_at=add_days(getdate(), 10))
+		self.run_job()
+		subscription.db_set("token_expires_at", add_days(getdate(), 12))
+
+		self.assertIn(subscription.name, self.run_job()["sent"])
+
+	def test_only_active_subscriptions_are_warned(self):
+		subscription = self.with_card(add_days(getdate(), 20), token_expires_at=add_days(getdate(), 10))
+		subscription.db_set("status", "Cancelled")
+
+		self.assertNotIn(subscription.name, self.run_job()["sent"])

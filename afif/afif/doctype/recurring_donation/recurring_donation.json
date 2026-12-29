@@ -37,6 +37,7 @@
   "failed_attempts",
   "last_failure_reason",
   "reminder_sent_for",
+  "expiry_warned_for",
   "consent_section",
   "consent_at",
   "consent_ip",
@@ -247,6 +248,13 @@
    "read_only": 1
   },
   {
+   "description": "The card or token expiry date the donor was warned about.",
+   "fieldname": "expiry_warned_for",
+   "fieldtype": "Date",
+   "label": "Expiry Warned For",
+   "read_only": 1
+  },
+  {
    "collapsible": 1,
    "fieldname": "consent_section",
    "fieldtype": "Section Break",
@@ -311,7 +319,7 @@
    "link_fieldname": "recurring_donation"
   }
  ],
- "modified": "2026-12-29 13:00:00.000000",
+ "modified": "2026-12-29 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Recurring Donation",

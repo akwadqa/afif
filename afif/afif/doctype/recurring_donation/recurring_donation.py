@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Akwad and contributors
 # For license information, please see license.txt
 
+import datetime
+
 from dateutil.relativedelta import relativedelta
 
 import frappe
@@ -181,6 +183,21 @@ class RecurringDonation(Document):
 		"""The card can't be charged any more: final, the donor subscribes again with a new card."""
 		self.void_card_token()
 		self.status = "Failed"
+
+	def card_expires_on(self):
+		"""
+		The last day the saved card can be charged: the card expiry (MM/YY, valid through the end of
+		that month) or the token expiry, whichever comes first. None when neither is known.
+		"""
+		dates = []
+		try:
+			month, year = (int(part) for part in (self.card_expiry or "").strip().split("/"))
+			dates.append(datetime.date(2000 + year, month, 1) + relativedelta(months=1, days=-1))
+		except ValueError:
+			pass
+		if self.token_expires_at:
+			dates.append(getdate(self.token_expires_at))
+		return min(dates) if dates else None
 
 	def update_card_details(self):
 		"""Copy the card's display details from Dibsy. Never fails the charge: they are for display only."""
