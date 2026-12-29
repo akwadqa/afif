@@ -18,14 +18,18 @@
   "test_merchant_id",
   "test_api_key",
   "test_secret_key",
+  "test_public_key",
   "production_section",
   "production_api_base_url",
   "production_merchant_id",
   "production_api_key",
   "production_secret_key",
+  "production_public_key",
   "redirect_section",
   "success_url",
-  "failure_url"
+  "failure_url",
+  "recurring_section",
+  "enable_recurring"
  ],
  "fields": [
   {
@@ -110,6 +114,12 @@
    "label": "Test Secret Key"
   },
   {
+   "description": "Used by the Dibsy.JS card form for recurring donations. It is public by design.",
+   "fieldname": "test_public_key",
+   "fieldtype": "Data",
+   "label": "Test Public Key"
+  },
+  {
    "depends_on": "eval:doc.environment=='Production'",
    "fieldname": "production_section",
    "fieldtype": "Section Break",
@@ -136,6 +146,12 @@
    "label": "Production Secret Key"
   },
   {
+   "description": "Used by the Dibsy.JS card form for recurring donations. It is public by design.",
+   "fieldname": "production_public_key",
+   "fieldtype": "Data",
+   "label": "Production Public Key"
+  },
+  {
    "collapsible": 1,
    "fieldname": "redirect_section",
    "fieldtype": "Section Break",
@@ -150,13 +166,25 @@
    "fieldname": "failure_url",
    "fieldtype": "Data",
    "label": "Failure Redirect URL"
+  },
+  {
+   "fieldname": "recurring_section",
+   "fieldtype": "Section Break",
+   "label": "Recurring Donations"
+  },
+  {
+   "default": "0",
+   "description": "Shows Weekly, Monthly and Annual donations on the website. On-demand payments must be enabled on the Dibsy account first.",
+   "fieldname": "enable_recurring",
+   "fieldtype": "Check",
+   "label": "Enable Recurring Donations"
   }
  ],
  "icon": "fa fa-credit-card",
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-07-12 15:06:10.236645",
+ "modified": "2026-12-29 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Dibsy Settings",

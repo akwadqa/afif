@@ -24,6 +24,12 @@ class DibsySettings(Document):
 			frappe.throw(_("Missing Dibsy Secret Key for the {0} environment.").format(self.environment))
 		return key
 
+	def get_public_key(self):
+		return ((self.production_public_key if self.is_live() else self.test_public_key) or "").strip()
+
+	def is_recurring_enabled(self):
+		return bool(int(self.is_enabled or 0) and int(self.enable_recurring or 0) and self.get_public_key())
+
 	def get_merchant_id(self):
 		merchant_id = (self.production_merchant_id if self.is_live() else self.test_merchant_id) or ""
 		return merchant_id.strip()
