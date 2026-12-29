@@ -3,7 +3,7 @@
 | Phase | Status | Commits |
 |---|---|---|
 | 1. Webhook retries, status map and failure reason | code done, tests not run | `af18ce6` |
-| 1b. Forged webhook fix | code done, checked with a stand-in for Frappe, not run on a bench | `9d4785f` |
+| 1b. Forged webhook fix | code done, checked with a stand-in for Frappe, not run on a bench | `00daac8` |
 | 2. Reconciliation job and dry run | code done, tests not run | `88392ce` |
 
 ## Deviations
