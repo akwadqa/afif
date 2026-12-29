@@ -6,6 +6,8 @@ Scheduling for recurring donations. Dibsy has no subscriptions: it charges a sav
 only when we ask, so this module decides when each subscription is charged.
 """
 
+import re
+
 import frappe
 from frappe import _
 from frappe.utils import add_days, add_to_date, getdate, now_datetime
@@ -707,6 +709,17 @@ def notify(subscription, kind, **values):
 			)
 
 
+# "example.com", "https:", "<a>": a name is typed by a guest and the email may be someone else's, and
+# mail apps turn even a plain address into a link
+LINK_IN_NAME = re.compile(r"[<>/@:]|\w\.\w")
+NEUTRAL_NAMES = {"en": "donor", "ar": "المتبرع الكريم"}
+
+
+def _name_in_message(name, lang):
+	name = (name or "").strip()
+	return NEUTRAL_NAMES[lang] if LINK_IN_NAME.search(name) else name
+
+
 # Messages after which the subscription has ended, so they carry no manage link
 ENDED = ("stopped", "failed", "cancelled", "final_receipt")
 
@@ -726,7 +739,7 @@ def _render(
 	labels = DETAIL_LABELS[lang]
 	frequency = FREQUENCY_LABELS[lang].get(subscription.frequency, subscription.frequency)
 	values = {
-		"name": subscription.donor_name or "",
+		"name": _name_in_message(subscription.donor_name, lang),
 		"organization": organization,
 		"project": project,
 		"frequency": frequency,

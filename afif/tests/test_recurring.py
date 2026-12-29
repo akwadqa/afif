@@ -4,6 +4,7 @@
 from unittest.mock import Mock, patch
 
 import frappe
+import jinja2
 import requests
 from frappe.utils import add_days, add_to_date, getdate, now_datetime
 
@@ -326,6 +327,33 @@ class TestReceipts(SchedulerTestCase):
 
 		self.sendmail.assert_called_once()
 		self.send_sms.assert_not_called()
+
+	def test_a_link_in_the_donor_name_never_reaches_the_email(self):
+		for name, shown in (
+			('<a href="https://evil.example">Claim your refund</a>', False),
+			("Claim your refund at evil.example/x", False),
+			("Dr. Sara O'Neil", True),
+			("محمد علي", True),
+		):
+			with self.subTest(name=name):
+				_subscription, donation = self.paid_donation(donor_name=name, language="en")
+
+				recurring.send_receipt(donation.name)
+
+				email = self.sendmail.call_args.kwargs["args"]
+				self.assertEqual(name in email["paragraphs"][0], shown)
+				self.assertNotIn("evil.example", self.render(**email))
+
+	def render(self, **args):
+		path = frappe.get_app_path("afif", "templates", "emails", "recurring_donation_notice.html")
+		with open(path) as template:
+			return jinja2.Template(template.read()).render(**args)
+
+	def test_the_email_template_escapes_every_value(self):
+		html = self.render(paragraphs=["<a href='x'>"], details=[("<b>", "<i>")], organization="<u>")
+
+		for tag in ("<a href='x'>", "<b>", "<i>", "<u>"):
+			self.assertNotIn(tag, html)
 
 	def test_a_failing_email_does_not_stop_the_sms(self):
 		_subscription, donation = self.paid_donation()
