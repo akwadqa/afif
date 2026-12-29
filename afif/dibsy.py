@@ -22,6 +22,8 @@ from frappe import _
 from frappe.integrations.utils import make_request
 from frappe.utils import add_to_date, flt, get_url, now_datetime
 
+from afif.api.response import gen_response
+
 # Statuses from Dibsy's "Status changes" page. Refunds and unknown statuses are left out on
 # purpose: they must not change a donation automatically (finance handles refunds in Dibsy).
 STATUS_MAP = {
@@ -296,7 +298,7 @@ def charge_recurring(subscription):
 				_("The card could not be charged. Please try again with another card."), RecurringChargeError
 			)
 		# Timeout or Dibsy error: the payment may exist, so the Donation stays Pending and blocks further
-		# charges until the webhook brings the payment id
+		# charges until the webhook brings the payment id, or an admin settles it (daily alert)
 		frappe.throw(_("Unable to reach Dibsy. Please try again shortly."))
 
 	payment_id = res.get("id")
@@ -476,6 +478,28 @@ def dibsy_webhook():
 	if not donation_name:
 		frappe.log_error(title="Dibsy webhook: Donation not found", message=payment_id)
 	return "OK"
+
+
+@frappe.whitelist(methods=["POST"])
+def link_payment(donation, payment_id):
+	"""
+	Desk's "Link Dibsy payment": settle a Donation whose payment id was never received, when its webhook
+	was lost too. Dibsy must confirm that the payment was created for this Donation.
+	"""
+	frappe.only_for("System Manager")
+	payment_id = (payment_id or "").strip()
+	if not _is_payment_id(payment_id):
+		frappe.throw(_("Please enter a valid Dibsy payment id."))
+	try:
+		payment = fetch_payment(payment_id)
+	except Exception:
+		frappe.log_error(title=f"Dibsy payment not fetched for {donation}", message=frappe.get_traceback())
+		frappe.throw(_("Dibsy did not return this payment. Please check the id and try again."))
+
+	if _payment_donation(payment) != donation or not _claim_payment(payment_id, payment):
+		frappe.throw(_("This payment was not created for this donation."))
+	status = _apply_status(donation, payment).payment_status
+	gen_response(200, _("Payment linked: {0}").format(_(status)), {"payment_status": status})
 
 
 def reconcile_pending_donations(dry_run=0, max_age_days=7, min_age_minutes=30, limit=100):

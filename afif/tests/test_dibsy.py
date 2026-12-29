@@ -574,3 +574,50 @@ class TestVoidCardToken(DibsyTestCase):
 
 		self.assertFalse(voided)
 		delete.assert_not_called()
+
+
+class TestLinkPayment(DibsyTestCase):
+	def link(self, donation, payment_id, answer):
+		mock = {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": answer}
+		frappe.local.response = frappe._dict()
+		with patch.object(dibsy, "fetch_payment", **mock):
+			dibsy.link_payment(donation.name, payment_id)
+		return frappe.local.response
+
+	def unanswered(self):
+		donation = self.make_donation()
+		donation.db_set("gateway_transaction_id", None)
+		return donation
+
+	def test_links_and_applies_the_payment_of_the_donation(self):
+		donation = self.unanswered()
+		payment = dibsy_payment("pt_found", "succeeded", metadata={"donation": donation.name})
+
+		response = self.link(donation, " pt_found ", payment)
+
+		self.assertEqual((response.http_status_code, response.data), (200, {"payment_status": "Paid"}))
+		self.assertEqual(self.status_of(donation), "Paid")
+		self.assertEqual(self.donated_amount(), 100)
+
+	def test_refuses_anything_dibsy_does_not_confirm(self):
+		donation = self.unanswered()
+		other = self.unanswered()
+		for payment_id, answer in (
+			("pt_x", dibsy_payment("pt_x", "succeeded", metadata={"donation": other.name})),
+			("pt_x", dibsy_payment("pt_x", "succeeded")),
+			("pt_x", http_error(404, {})),
+			("x/../pt_x", dibsy_payment("pt_x", "succeeded", metadata={"donation": donation.name})),
+		):
+			with self.subTest(payment_id=payment_id, answer=answer):
+				with self.assertRaises(frappe.ValidationError):
+					self.link(donation, payment_id, answer)
+
+				self.assertEqual((self.status_of(donation), self.status_of(other)), ("Pending", "Pending"))
+
+	def test_needs_system_manager(self):
+		donation = self.unanswered()
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user("Guest")
+
+		with self.assertRaises(frappe.PermissionError):
+			self.link(donation, "pt_x", dibsy_payment("pt_x", "succeeded"))

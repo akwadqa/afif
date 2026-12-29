@@ -184,6 +184,23 @@ class TestUnconfirmedCharges(SchedulerTestCase):
 		self.assertEqual(after.last_charge_date, getdate())
 		self.assertGreater(after.next_charge_date, getdate())
 
+	def test_admins_are_told_until_it_is_settled(self):
+		_subscription, old = self.timed_out_charge()
+		_subscription, recent = self.timed_out_charge(hours_ago=0)
+
+		with patch.object(recurring, "alert_admins") as alert:
+			first = recurring.alert_unconfirmed_charges()
+			second = recurring.alert_unconfirmed_charges()
+
+		for reported in (first, second):
+			self.assertIn(old.name, reported)
+			self.assertNotIn(recent.name, reported)
+		self.assertIn(old.reference_id, alert.call_args.args[1])
+
+		frappe.db.set_value("Donation", old.name, "gateway_transaction_id", "pt_found")
+		with patch.object(recurring, "alert_admins"):
+			self.assertNotIn(old.name, recurring.alert_unconfirmed_charges())
+
 
 class TestReceipts(SchedulerTestCase):
 	def test_paid_charge_queues_a_receipt_and_failed_one_does_not(self):

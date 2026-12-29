@@ -8,7 +8,7 @@ only when we ask, so this module decides when each subscription is charged.
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate
+from frappe.utils import add_days, add_to_date, getdate, now_datetime
 
 from afif import dibsy
 from afif.afif.doctype.donation_project.donation_project import (
@@ -27,6 +27,7 @@ def run_daily_jobs():
 	frappe.enqueue("afif.recurring.send_charge_reminders", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.send_expiry_warnings", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.retry_token_voids", queue="long", timeout=3600)
+	frappe.enqueue("afif.recurring.alert_unconfirmed_charges", queue="long")
 
 
 def charge_due_subscriptions(limit=500):
@@ -508,6 +509,42 @@ def retry_token_voids():
 		frappe.db.commit()
 		summary["voided"].append(name)
 	return summary
+
+
+def alert_unconfirmed_charges(min_age_minutes=60):
+	"""
+	Email admins the charges whose request got no answer from Dibsy and no webhook since. The donor may
+	have paid, and the subscription isn't charged again until each one is settled, so the alert repeats
+	every day.
+	"""
+	charges = frappe.get_all(
+		"Donation",
+		filters={
+			"recurring_donation": ("is", "set"),
+			"payment_status": "Pending",
+			"gateway_transaction_id": ("is", "not set"),
+			"creation": ("<", add_to_date(now_datetime(), minutes=-frappe.utils.cint(min_age_minutes))),
+		},
+		fields=["name", "recurring_donation", "amount", "currency", "reference_id", "creation"],
+		order_by="creation asc",
+	)
+	if not charges:
+		return []
+
+	rows = "".join(
+		f"<li>{charge.name} ({charge.recurring_donation}): {frappe.utils.flt(charge.amount):,.2f} "
+		f"{charge.currency or ''}, {charge.creation:%d/%m/%Y %H:%M}, reference {charge.reference_id}</li>"
+		for charge in charges
+	)
+	alert_admins(
+		f"{len(charges)} recurring charge(s) without an answer from Dibsy",
+		"<p>Dibsy didn't answer these charge requests, so the donor may have paid. Their subscriptions "
+		f"won't be charged again until each one is settled:</p><ul>{rows}</ul>"
+		"<p>Search for the reference in Dibsy. If the payment exists, open the Donation and use "
+		"<b>Link Dibsy payment</b>. Only if Dibsy has no payment for it, delete the Donation: the "
+		"subscription is then charged again on the next run.</p>",
+	)
+	return [charge.name for charge in charges]
 
 
 def queue_receipt(donation):
