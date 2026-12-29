@@ -360,6 +360,32 @@ class TestChargeNow(RecurringTestCase):
 			self.charge_now(subscription)
 
 
+class TestAgreedTerms(RecurringTestCase):
+	def test_what_the_donor_agreed_to_cannot_be_changed(self):
+		subscription = self.make_subscription(status="Active")
+		other_project = frappe.copy_doc(self.project)
+		other_project.title = "Another project"
+		other_project.insert()
+
+		for field, value in (
+			("amount", 5000),
+			("frequency", "Weekly"),
+			("donation_project", other_project.name),
+		):
+			with self.subTest(field=field):
+				changed = self.subscription(subscription)
+				changed.set(field, value)
+				with self.assertRaises(frappe.CannotChangeConstantError):
+					changed.save()
+
+	def test_contact_details_can_be_corrected(self):
+		subscription = self.subscription(self.make_subscription(status="Active"))
+		subscription.donor_email = "new@example.com"
+		subscription.save()
+
+		self.assertEqual(self.subscription(subscription).donor_email, "new@example.com")
+
+
 class TestStop(RecurringTestCase):
 	def stop(self, subscription, delete_status=204):
 		response = requests.Response()
