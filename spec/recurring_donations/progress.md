@@ -52,7 +52,7 @@
 - 2026-12-29 (review of PR #18): sign-ups still in `Pending Setup` after 24 hours, with no payment in progress, are cancelled by a daily job without a message.
 - 2026-12-29 (review of PR #18): new message kind `final_receipt`, for a payment already in progress when the donation ended, and new wording for `card_expiring`. Drafts, to be approved by the client with the others.
 - 2026-12-29 (review of PR #18): a **Charge now** that fails before the due date keeps the schedule. It used to be retried the next day, and the donor was then charged again on the due date.
-- 2026-12-29 (review of PR #18): confirmed that a subscription whose amount is more than the project still needs is cancelled, as in phase 2. No code change.
+- 2026-12-29 (review of PR #18): confirmed that a subscription whose amount is more than the project still needs is cancelled, as in phase 2. The donor now gets a message of its own (`stopped_amount`), because the project is still open. Draft, to be approved by the client with the others.
 
 ## Verification (phase 1)
 
@@ -87,7 +87,7 @@
 
 ## Verification (review fixes)
 
-- The repo's test files for `dibsy`, `recurring` and `Recurring Donation` were run with the real controllers on an in-memory stand-in for Frappe, **not on a bench**: 149 of 150 pass. The other one (`test_filters_by_recurring_donation_and_sequence_type`) needs a real database. Each fix was reverted, and its tests failed. Five mistakes in the older tests were corrected.
+- The repo's test files for `dibsy`, `recurring` and `Recurring Donation` were run with the real controllers on an in-memory stand-in for Frappe, **not on a bench**: 150 of 151 pass. The other one (`test_filters_by_recurring_donation_and_sequence_type`) needs a real database. Each fix was reverted, and its tests failed. Five mistakes in the older tests were corrected.
 - The stand-in can't show how the row locks behave between two real requests, nor the query of `retry_token_voids`.
 - Frontend: `vitest run` passes (13 files, 111 tests), with the real `DonationDialog.vue` mounted for the closed-dialog fix. `vite build` and the Playwright tests weren't run for these changes.
 - Not verified: that Dibsy returns `metadata` when a payment is fetched, which finding a lost charge depends on; that its public keys start with `pk_`; the Desk button.
