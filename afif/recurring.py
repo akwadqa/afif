@@ -30,6 +30,7 @@ def run_daily_jobs():
 	frappe.enqueue("afif.recurring.send_expiry_warnings", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.retry_token_voids", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.alert_unconfirmed_charges", queue="long")
+	frappe.enqueue("afif.recurring.cancel_abandoned_setups", queue="long", timeout=3600)
 
 
 def charge_due_subscriptions(limit=500):
@@ -589,6 +590,36 @@ def retry_token_voids():
 		voided = frappe.get_doc("Recurring Donation", name).void_card_token()
 		frappe.db.commit()
 		summary["voided" if voided else "errors"].append(name)
+	return summary
+
+
+def cancel_abandoned_setups(min_age_hours=24):
+	"""
+	Cancel the sign-ups whose first payment never succeeded. They can't be charged again, but would keep
+	the donor's card token. The donor isn't messaged: they never had a recurring donation.
+	"""
+	names = frappe.get_all(
+		"Recurring Donation",
+		filters={
+			"status": "Pending Setup",
+			"creation": ("<", add_to_date(now_datetime(), hours=-frappe.utils.cint(min_age_hours))),
+		},
+		pluck="name",
+	)
+	summary = {"cancelled": [], "errors": []}
+	for name in names:
+		# Its first payment may still turn out paid
+		if _has_charge(name, {"payment_status": "Pending"}):
+			continue
+		try:
+			frappe.get_doc("Recurring Donation", name).stop("Sign-up not completed")
+			frappe.db.commit()
+		except Exception:  # noqa: BLE001 - one bad subscription must not stop the rest of the batch
+			frappe.db.rollback()
+			frappe.log_error(title=f"Sign-up clean-up failed for {name}", message=frappe.get_traceback())
+			summary["errors"].append(name)
+			continue
+		summary["cancelled"].append(name)
 	return summary
 
 

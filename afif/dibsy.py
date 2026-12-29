@@ -414,8 +414,11 @@ def void_card_token(subscription):
 	when there is no token to void; raises on any other answer.
 	"""
 	card_token = subscription.get_password("card_token", raise_exception=False)
-	if not (subscription.dibsy_customer_id and card_token):
+	if not card_token:
 		return False
+	if not subscription.dibsy_customer_id:
+		# Never attached to a customer, so Dibsy lets it lapse after 15 minutes
+		return True
 	res = _delete(f"/customers/{subscription.dibsy_customer_id}/card-tokens/{card_token}")
 	if res.status_code == 404:
 		return True

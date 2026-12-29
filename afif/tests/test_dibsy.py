@@ -594,6 +594,14 @@ class TestVoidCardToken(DibsyTestCase):
 		self.assertFalse(voided)
 		delete.assert_not_called()
 
+	def test_a_token_without_a_customer_is_only_removed_here(self):
+		subscription = self.make_subscription(dibsy_customer_id=None)
+
+		voided, delete = self.void(subscription, 204)
+
+		self.assertTrue(voided)
+		delete.assert_not_called()
+
 
 class TestCardTokensInLogs(DibsyTestCase):
 	"""A card token can charge the donor's card, so the Error Log must not hold any."""

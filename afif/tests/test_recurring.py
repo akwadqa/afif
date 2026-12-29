@@ -732,6 +732,41 @@ class TestRetryTokenVoids(SchedulerTestCase):
 		self.assertNotIn(cancelled.name, summary["voided"] + summary["errors"])
 
 
+class TestAbandonedSetups(SchedulerTestCase):
+	def signed_up(self, hours_ago, first_payment=None, **values):
+		subscription = self.make_subscription(**values)
+		if first_payment:
+			donation = self.first_charge(subscription)
+			if first_payment != "open":
+				self.webhook_status(donation, first_payment)
+		frappe.db.set_value(
+			"Recurring Donation",
+			subscription.name,
+			"creation",
+			add_to_date(now_datetime(), hours=-hours_ago),
+			update_modified=False,
+		)
+		return subscription
+
+	def test_only_old_signups_without_a_payment_in_progress_are_cancelled(self):
+		failed = self.signed_up(48, "failed")
+		no_customer = self.signed_up(48, dibsy_customer_id=None)
+		kept = [self.signed_up(48, "open"), self.signed_up(1, "failed"), self.signed_up(48, "succeeded")]
+
+		with patch.object(dibsy, "_delete", return_value=deleted()), patch.object(frappe.db, "rollback"):
+			summary = recurring.cancel_abandoned_setups()
+
+		for subscription in (failed, no_customer):
+			self.assertIn(subscription.name, summary["cancelled"])
+			after = self.subscription(subscription)
+			self.assertEqual(after.status, "Cancelled")
+			self.assertFalse(after.get_password("card_token", raise_exception=False))
+		for subscription in kept:
+			self.assertNotIn(subscription.name, summary["cancelled"])
+			self.assertNotEqual(self.subscription(subscription).status, "Cancelled")
+		self.sendmail.assert_not_called()
+
+
 class TestManageEndpoints(SchedulerTestCase):
 	def call(self, method, **kwargs):
 		from afif import donation_api
