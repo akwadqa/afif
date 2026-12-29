@@ -16,7 +16,7 @@ from afif.afif.doctype.donation_project.donation_project import (
 	ProjectClosedError,
 	get_open_project,
 )
-from afif.afif.doctype.recurring_donation.recurring_donation import ALERT_FAILURES
+from afif.afif.doctype.recurring_donation.recurring_donation import ALERT_FAILURES, ENDED_STATUSES
 
 PROJECT_CLOSED = "Project closed"
 
@@ -78,7 +78,9 @@ def _charge_due(name, today):
 		return "skipped"
 
 	try:
-		charge = dibsy.charge_recurring(subscription, still_due=lambda s: getdate(s.next_charge_date) <= today)
+		charge = dibsy.charge_recurring(
+			subscription, still_due=lambda s: getdate(s.next_charge_date) <= today
+		)
 	except dibsy.ChargeNotAllowedError:
 		# Charged or cancelled by someone else since the checks above
 		return "skipped"
@@ -488,6 +490,19 @@ def send_expiry_warnings():
 	return summary
 
 
+def queue_token_void(subscription):
+	"""Void the card token once the end of the subscription is committed."""
+	frappe.enqueue(
+		"afif.recurring.void_ended_token", subscription=subscription.name, enqueue_after_commit=True
+	)
+
+
+def void_ended_token(subscription):
+	subscription = frappe.get_doc("Recurring Donation", subscription)
+	if subscription.status in ENDED_STATUSES:
+		subscription.void_card_token()
+
+
 def retry_token_voids():
 	"""
 	Void again the card tokens of ended subscriptions that Dibsy couldn't void at the time. A token is
@@ -503,21 +518,16 @@ def retry_token_voids():
 		.where(
 			(auth.doctype == "Recurring Donation")
 			& (auth.fieldname == "card_token")
-			& subscription.status.isin(["Cancelled", "Failed"])
+			& subscription.status.isin(ENDED_STATUSES)
 		)
 	).run(pluck=True)
 
 	summary = {"voided": [], "errors": []}
 	for name in names:
-		doc = frappe.get_doc("Recurring Donation", name)
 		# Logs its own error and keeps the token when Dibsy fails again
-		doc.void_card_token()
-		if doc.get_password("card_token", raise_exception=False):
-			summary["errors"].append(name)
-			continue
-		doc.db_set("card_token", None)
+		voided = frappe.get_doc("Recurring Donation", name).void_card_token()
 		frappe.db.commit()
-		summary["voided"].append(name)
+		summary["voided" if voided else "errors"].append(name)
 	return summary
 
 

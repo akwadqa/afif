@@ -8,7 +8,7 @@ import requests
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, getdate
 
-from afif import dibsy
+from afif import dibsy, recurring
 from afif.afif.doctype.donation_project.donation_project import ProjectClosedError, credit_donation
 from afif.afif.doctype.recurring_donation.recurring_donation import due_date, next_due_date_after
 from afif.tests.test_dibsy import DibsyTestCase, dibsy_payment
@@ -35,6 +35,12 @@ class RecurringTestCase(DibsyTestCase):
 	def setUp(self):
 		super().setUp()
 		self.enable_dibsy()
+		# Queued until the commit, which tests don't make
+		void = patch.object(
+			recurring, "queue_token_void", side_effect=lambda doc: recurring.void_ended_token(doc.name)
+		)
+		void.start()
+		self.addCleanup(void.stop)
 
 	def first_charge(self, subscription):
 		with patch.object(
@@ -380,6 +386,29 @@ class TestStop(RecurringTestCase):
 		self.assertEqual(subscription.status, "Cancelled")
 		self.assertEqual(subscription.get_password("card_token", raise_exception=False), "tk_test_token")
 
+	def test_a_charge_result_saved_meanwhile_does_not_refuse_the_cancellation(self):
+		subscription = self.make_subscription(status="Active")
+		opened_by_the_donor = self.subscription(subscription)
+		self.subscription(subscription).db_set("last_charge_date", getdate())
+
+		with patch.object(dibsy, "_delete", return_value=deleted()):
+			self.assertTrue(opened_by_the_donor.stop("Cancelled by donor"))
+
+		self.assertEqual(opened_by_the_donor.status, "Cancelled")
+		self.assertEqual(self.subscription(subscription).last_charge_date, getdate())
+
+	def test_the_token_is_kept_when_the_cancellation_is_not_saved(self):
+		subscription = self.make_subscription(status="Active")
+
+		with (
+			patch.object(type(subscription), "validate", side_effect=frappe.ValidationError),
+			patch.object(dibsy, "_delete") as delete,
+			self.assertRaises(frappe.ValidationError),
+		):
+			self.subscription(subscription).stop("Cancelled by donor")
+
+		delete.assert_not_called()
+
 	def test_stopping_twice_is_harmless(self):
 		subscription = self.make_subscription(status="Active")
 		self.stop(subscription)
@@ -449,8 +478,6 @@ class TestCancel(RecurringTestCase):
 			self.cancel(subscription)
 
 	def test_the_scheduler_skips_a_cancelled_subscription(self):
-		from afif import recurring
-
 		subscription = self.make_subscription(status="Active", start_date=add_days(getdate(), -30))
 		subscription.db_set("next_charge_date", getdate())
 		self.cancel(subscription)
