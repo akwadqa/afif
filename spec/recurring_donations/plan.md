@@ -185,7 +185,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 Development uses mocked Dibsy calls in unit tests, so it doesn't wait for the sandbox. **The Dibsy test environment must be set up before any phase can be closed,** because each phase's manual test cases run against it:
 
 - On-demand payments enabled on the Afif **test** account (Dibsy Customer Success).
-- The test public key and secret key in `Dibsy Settings`, with environment = Test.
+- The test keys in `Dibsy Settings`, with environment = Test: `test_api_key` (the Dibsy.JS public key) and `test_secret_key`.
 - A webhook URL reachable from Dibsy for the test site.
 - Test cards: `4242 4242 4242 4242` (success), `2223 0000 0000 0007` (insufficient funds).
 

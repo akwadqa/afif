@@ -10,6 +10,7 @@
 
 ## Deviations
 
+- 2026-12-29: phase 1's done criterion "`yarn lint` passes" changed to "Biome reports no new errors", because the frontend already had Biome errors before this work (141 in `frontend/`).
 - 2026-12-29: plan reconciled with the Dibsy docs (Payments, Customers, Card tokens, How payments work, On-demand payments, Dibsy.JS, Webhooks, Status changes, Errors). Our backend schedules. Recurring is cards only, through Dibsy.JS. Consent is recorded.
 - 2026-12-29: product decisions recorded in the plan (cycles, all projects, until cancelled, stop on project close, retries, reminders, cancel-only self-service by SMS/email).
 - 2026-12-29: phase 0 added. The webhook always answers 200, so Dibsy never retries a failed one. Pending donations are never re-checked, and `settled` maps to Pending.

@@ -13,7 +13,7 @@ On any project, a donor picks "Monthly", gives a name and email, ticks the conse
 
 - DocType `Recurring Donation` ([plan.md](plan.md#data-model)). Statuses used here: `Pending Setup`, `Active`.
 - Donation: `recurring_donation` and `sequence_type`; `donation_frequency` options `One-Time / Weekly / Monthly / Annual`.
-- Dibsy Settings: `enable_recurring`, public keys. A guest endpoint returns the public key for the current environment.
+- Dibsy Settings: `enable_recurring`, public keys (replaced in phase 4 by the existing `test_api_key` / `production_api_key`). A guest endpoint returns the public key for the current environment.
 - `afif/dibsy.py`:
   - `create_customer(subscription)`: `POST /v2/customers` (`name`, `email`, `phone`, `metadata.recurringDonation`).
   - `charge_recurring(subscription)`: creates a `Donation` (`sequence_type = recurring`) and calls `POST /v2/payments` with `amount`, `description`, `method: creditcard`, `sequenceType: recurring`, `customerId`, `cardToken`, `redirectUrl`, `webhookUrl` and `metadata` (donation, subscription). It applies the create-response status at once (`succeeded`, `failed`, or `open` with a checkout link).
@@ -49,4 +49,4 @@ Dibsy is mocked.
 
 ## Done when
 
-The tests pass, `yarn build` and `yarn lint` pass, and the manual cases pass on the test environment.
+The tests pass, `yarn build` passes, Biome reports no new errors (the frontend already had Biome errors before this work), and the manual cases pass on the test environment.
