@@ -92,7 +92,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 - **Donor self-service** through a signed link sent by SMS or email (no account).
 - **Donors can only cancel.** Changing the amount, cycle or card means cancelling and subscribing again.
 
-### Proposed (need approval)
+### Proposed, approved by the product owner (2026-12-29)
 
 - **Charge day (P6):** anchor on the first charge date, and compute each due date from the anchor so it doesn't drift.
   - Monthly: the same day each month. For the 29th to 31st, use the last day of shorter months (Jan 31 → Feb 28 → Mar 31).
@@ -126,6 +126,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 | `frequency` | Select `Weekly / Monthly / Annual` | reqd |
 | `status` | Select `Pending Setup / Active / Failed / Cancelled`, read-only | |
 | `donor_name`, `donor_mobile`, `donor_email`, `is_anonymous` | as in Donation | `donor_name` and `donor_email` are reqd |
+| `language` | Select `ar / en`, read-only | language of the donor messages, from the dialog at signup (added in phase 2) |
 | `dibsy_customer_id` | Data, read-only | `ct_…` |
 | `card_token` | Password, read-only | `tk_…`, never exposed |
 | `card_scheme`, `card_last4`, `card_expiry` | Data, read-only | shown as "VISA •••• 4242", `MM/YY` |
@@ -156,7 +157,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 | `test_public_key`, `production_public_key` | Data | for Dibsy.JS |
 | `max_failed_attempts` | Int | default 3 |
 | `retry_after_days` | Data | default `1,3` |
-| `reminder_days_monthly`, `reminder_days_weekly` | Int | defaults 3 and 1 |
+| `reminder_days_monthly`, `reminder_days_weekly` | Int | defaults 3 and 1; the monthly value also applies to annual; 0 turns reminders off |
 | `recurring_failure_notify` | Link → User / Role | who is told internally (to be decided) |
 
 ## Affected areas
