@@ -239,9 +239,12 @@ def charge_recurring(subscription):
 	# Locked until commit, so two clicks (or a click and the scheduler) can't both charge
 	subscription = frappe.get_doc("Recurring Donation", subscription.name, for_update=True)
 	# A locking read sees charges committed by a request that held the lock before us
-	charges = frappe.get_all(
-		"Donation", filters={"recurring_donation": subscription.name}, pluck="payment_status", for_update=True
-	)
+	charges = [
+		row[0]
+		for row in frappe.db.get_values(
+			"Donation", {"recurring_donation": subscription.name}, ["payment_status"], for_update=True
+		)
+	]
 	if "Pending" in charges:
 		frappe.throw(_("This recurring donation already has a charge waiting for its result."))
 	if subscription.status == "Pending Setup" and charges:
