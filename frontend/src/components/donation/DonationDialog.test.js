@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { createApp, h, nextTick, ref } from "vue"
+import { createApp, h, nextTick, reactive, ref } from "vue"
 
 const submit = vi.fn()
 const isOpen = ref(false)
 const activeProject = ref({ name: "PRJ-1", status: "Open", amounts: [] })
 let finishTokenizing
+const recurringConfig = reactive({
+	data: { enabled: true, public_key: "pk_test" },
+	loading: false,
+})
+const loadRecurringConfig = vi.fn()
 
 vi.mock("frappe-ui", () => ({
 	createResource: () => ({ submit, loading: false }),
@@ -32,8 +37,8 @@ vi.mock("@/data/donation", () => ({
 	isProjectClosedError: () => false,
 	isAmountExceedsRemainingError: () => false,
 	getAmountExceedsMessage: () => "",
-	recurringConfig: { data: { enabled: true, public_key: "pk_test" } },
-	loadRecurringConfig: () => {},
+	recurringConfig,
+	loadRecurringConfig,
 	RECURRING_FREQUENCIES: ["Weekly", "Monthly", "Annual"],
 }))
 vi.mock("@/components/donation/DibsyCardForm.vue", () => ({
@@ -123,5 +128,36 @@ describe("submitting a recurring donation", () => {
 		await tokenized()
 
 		expect(submit).not.toHaveBeenCalled()
+	})
+})
+
+describe("showing the donation type", () => {
+	it("loads the recurring settings with the page, before the dialog opens", () => {
+		loadRecurringConfig.mockClear()
+		const app = createApp(DonationDialog)
+		app.mount(document.createElement("div"))
+		app.unmount()
+
+		expect(loadRecurringConfig).toHaveBeenCalledOnce()
+	})
+
+	it("keeps the place of the donation type while the settings load", async () => {
+		const loaded = recurringConfig.data
+		recurringConfig.data = null
+		recurringConfig.loading = true
+		isOpen.value = true
+		await nextTick()
+
+		expect(document.querySelectorAll(".frequency-placeholder")).toHaveLength(4)
+		expect(document.querySelectorAll(".frequency-toggle")).toHaveLength(0)
+
+		recurringConfig.data = loaded
+		recurringConfig.loading = false
+		await nextTick()
+
+		expect(document.querySelectorAll(".frequency-placeholder")).toHaveLength(0)
+		expect(document.querySelectorAll(".frequency-toggle")).toHaveLength(4)
+		isOpen.value = false
+		await nextTick()
 	})
 })

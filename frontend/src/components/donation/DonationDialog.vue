@@ -64,8 +64,16 @@
           <span class="no-admin-fee-badge">{{ t('donation.noAdminFee') }}</span>
         </div>
 
+        <!-- Holds the recurrence card's place while the settings load, so the form doesn't jump -->
+        <div v-if="!recurringConfig.data && recurringConfig.loading" class="dialog-card frequency-loading" aria-hidden="true">
+          <div class="field-label">
+            <span>{{ t('donation.frequency.title') }}</span>
+          </div>
+          <div v-for="option in frequencyOptions" :key="option.value" class="frequency-placeholder" />
+        </div>
+
         <!-- Recurrence: offered once recurring donations are enabled in Dibsy Settings -->
-        <div v-if="recurringEnabled" class="dialog-card">
+        <div v-else-if="recurringEnabled" class="dialog-card">
           <div class="field-label">
             <span>{{ t('donation.frequency.title') }}</span>
           </div>
@@ -183,6 +191,8 @@ function onKeydown(e) {
 onMounted(() => {
   window.addEventListener('resize', updateViewportWidth)
   window.addEventListener('keydown', onKeydown)
+  // Fetched with the page rather than on open, so the recurrence card is usually there from the start
+  loadRecurringConfig()
 })
 onUnmounted(() => {
   window.removeEventListener('resize', updateViewportWidth)
@@ -557,6 +567,14 @@ function handleClose() {
   font-size: 14px;
   letter-spacing: 0.28px;
   color: #6b7280;
+}
+
+/* The height of one option: its label, the 8px gap and its description */
+.frequency-placeholder {
+  height: 48px;
+  border-radius: 12px;
+  background: #f3f4f6;
+  @apply animate-pulse;
 }
 
 .checkbox-container {
