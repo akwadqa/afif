@@ -464,3 +464,42 @@ class TestExpiryWarnings(SchedulerTestCase):
 		subscription.db_set("status", "Cancelled")
 
 		self.assertNotIn(subscription.name, self.run_job()["sent"])
+
+
+class TestRetryTokenVoids(SchedulerTestCase):
+	def run_job(self, status_code=204):
+		response = requests.Response()
+		response.status_code = status_code
+		with patch.object(dibsy, "_delete", return_value=response) as delete:
+			return recurring.retry_token_voids(), delete
+
+	def test_retries_the_void_of_ended_subscriptions_that_kept_their_token(self):
+		cancelled = self.make_subscription(status="Cancelled")
+		failed = self.make_subscription(status="Failed")
+		active = self.make_subscription(status="Active")
+
+		summary, _delete = self.run_job()
+
+		self.assertTrue({cancelled.name, failed.name} <= set(summary["voided"]))
+		self.assertNotIn(active.name, summary["voided"] + summary["errors"])
+		for subscription in (cancelled, failed):
+			self.assertFalse(
+				self.subscription(subscription).get_password("card_token", raise_exception=False)
+			)
+		self.assertEqual(self.subscription(active).get_password("card_token"), "tk_test_token")
+
+	def test_a_failed_retry_keeps_the_token_for_the_next_day(self):
+		cancelled = self.make_subscription(status="Cancelled")
+
+		summary, _delete = self.run_job(status_code=500)
+
+		self.assertIn(cancelled.name, summary["errors"])
+		self.assertEqual(self.subscription(cancelled).get_password("card_token"), "tk_test_token")
+
+	def test_voided_tokens_are_not_retried(self):
+		cancelled = self.make_subscription(status="Cancelled")
+		self.run_job()
+
+		summary, _delete = self.run_job()
+
+		self.assertNotIn(cancelled.name, summary["voided"] + summary["errors"])

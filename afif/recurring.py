@@ -25,6 +25,7 @@ def run_daily_jobs():
 	frappe.enqueue("afif.recurring.charge_due_subscriptions", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.send_charge_reminders", queue="long", timeout=3600)
 	frappe.enqueue("afif.recurring.send_expiry_warnings", queue="long", timeout=3600)
+	frappe.enqueue("afif.recurring.retry_token_voids", queue="long", timeout=3600)
 
 
 def charge_due_subscriptions(limit=500):
@@ -383,6 +384,39 @@ def send_expiry_warnings():
 			summary["errors"].append(name)
 			continue
 		summary["sent"].append(name)
+	return summary
+
+
+def retry_token_voids():
+	"""
+	Void again the card tokens of ended subscriptions that Dibsy couldn't void at the time. A token is
+	only kept after a failed void, so every stored token of an ended subscription is one to retry.
+	"""
+	auth = frappe.qb.Table("__Auth")
+	subscription = frappe.qb.DocType("Recurring Donation")
+	names = (
+		frappe.qb.from_(auth)
+		.join(subscription)
+		.on(auth.name == subscription.name)
+		.select(subscription.name)
+		.where(
+			(auth.doctype == "Recurring Donation")
+			& (auth.fieldname == "card_token")
+			& subscription.status.isin(["Cancelled", "Failed"])
+		)
+	).run(pluck=True)
+
+	summary = {"voided": [], "errors": []}
+	for name in names:
+		doc = frappe.get_doc("Recurring Donation", name)
+		# Logs its own error and keeps the token when Dibsy fails again
+		doc.void_card_token()
+		if doc.get_password("card_token", raise_exception=False):
+			summary["errors"].append(name)
+			continue
+		doc.db_set("card_token", None)
+		frappe.db.commit()
+		summary["voided"].append(name)
 	return summary
 
 
