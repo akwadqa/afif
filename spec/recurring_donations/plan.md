@@ -2,7 +2,7 @@
 
 ## Requirement
 
-A donor can choose a recurring donation (monthly, weekly, etc.). They enter their card once, on the first payment, and later payments are charged automatically through Dibsy's payment API, with no action from the donor.
+A donor can choose a recurring donation (monthly, weekly, etc.). They enter their card once, and later payments are charged automatically through Dibsy's payment API, with no action from the donor.
 
 The task asks for:
 
@@ -15,39 +15,72 @@ The task asks for:
 
 Reference: https://dibsy.dev/payments
 
-## Current state
+## Answer: who schedules?
+
+**Our backend.** The documented API has no subscription resource and no interval, start date or schedule field. The Payments, Customers and Card tokens pages were pasted from dibsy.dev on 2026-12-29. On those pages, `sequenceType: recurring` is only a flag on **one** payment that we create, and it charges a saved `cardToken`. Dibsy does not create later payments by itself. We still ask Dibsy to confirm this in writing (D1), but the plan no longer waits for that answer.
+
+## What the Dibsy docs confirm
+
+Source: the Payments, Customers and Card tokens pages, pasted on 2026-12-29. Base URL `https://api.dibsy.one/v2`, `Authorization: Bearer {secret_key}`.
+
+| Topic | Documented behavior |
+|---|---|
+| Payment `sequenceType` | `oneoff` (default) or `recurring`. There is **no** `first` value. |
+| Recurring charge | `POST /v2/payments` with `sequenceType: recurring`. `customerId` is required. `cardToken` is required when `method` is `creditcard`. |
+| Required payment fields | `amount {currency, value}`, `description`, `redirectUrl`, `method` (`creditcard`, `naps`, `applepay`, `googlepay`) |
+| Payment methods for recurring | **Cards only.** Apple Pay and Google Pay need a fresh `applePayToken` / `googlePayToken` on every payment, and NAPS has no token. |
+| Payment statuses | `open`, `succeeded`, `failed`, `settled`, `refunded`, `partially refunded`, `authorized`, `cancelled`, `expired` |
+| Failure details | `details.failureReason` and `details.failureMessage` (inside `details`, not at the top level) |
+| Customers | `POST /v2/customers`: `name` and `email` are **required**, `phone` and `metadata` are optional. `GET` and `DELETE /v2/customers/{id}`. `GET /v2/customers/{id}/payments` lists the customer's payments. |
+| Card tokens: create | **Through the Vault API**, which is not documented yet (V1). |
+| Card tokens: list | `GET /v2/customers/{id}/card-tokens` → `cardTokens[]` with `id` (`tk_…`), `cardBin`, `cardLast4`, `cardHolder`, `cardScheme`, `expiry` (`MM/YY`), `expiresAt` (when the **token** expires) |
+| Card tokens: void | `DELETE /v2/customers/{id}/card-tokens/{tokenId}` → `204`, which "immediately prevents any further recurring charges against it" |
+| Refunds | `POST /v2/payments/{id}/refunds` (up to `amountRemaining`). Refund statuses are `pending`, `approved`, `rejected`. |
+| Hosted checkout | `_links.checkout`, lifetime `expiresAt` (about 15 min). `locale` supports only `en_US`. |
+
+## Target flow
+
+1. **Customer.** `POST /v2/customers` with the donor's name, email and phone, plus `metadata` (subscription id) → `ct_…`.
+2. **Save the card.** Create a card token for that customer through the **Vault API** → `tk_…`. *How this works is open (V1, V2).* It could be a hosted Dibsy page, a Dibsy.js card form, or a server call. Afif must never handle raw card numbers.
+3. **First charge.** Depending on V2, either a `recurring` charge with the new token, or a normal checkout. The first charge is a `Donation` like any other.
+4. **Later charges.** Our daily scheduler sends `POST /v2/payments` with `sequenceType: recurring`, `method: creditcard`, `customerId`, `cardToken`, `webhookUrl`, `redirectUrl` and `metadata` (donation, subscription).
+5. **Status.** The existing webhook re-fetches `GET /v2/payments/{id}` and updates the Donation. The subscription reacts: on success, move the next charge date forward; on failure, retry.
+6. **Card details.** Read from `GET /v2/customers/{id}/card-tokens`: last 4, scheme, card expiry, token expiry.
+7. **Cancel.** Void the token (`DELETE …/card-tokens/{tokenId}`), and mark the subscription `Cancelled`.
+
+## Current state of the code
 
 - `Donation.donation_frequency` exists (`One-Time / Daily / Monthly / Annual`, default `One-Time`). There is no `Weekly`.
-- `DonationDialog.vue` shows Monthly / Annual / Daily options, but **the chosen value is never sent**. `create_donation()` (`afif/donation_api.py`) has no frequency argument, so every donation is saved as `One-Time` even when the donor picks "monthly". Donors can believe they set up a recurring donation that does not exist.
-- `afif/dibsy.py` only creates one-off checkout payments (`POST /payments` with `redirectUrl` and `webhookUrl`). The webhook takes the `id` from the body, re-fetches the payment server to server (`GET /payments/{id}`), finds the Donation by `gateway_transaction_id`, and never changes a donation that is already `Paid`. This design is kept and extended.
-- `Dibsy Settings` has no recurring options.
-- `hooks.py` already has a `scheduler_events.daily` entry, so backend scheduling is available.
+- `DonationDialog.vue` shows Monthly / Annual / Daily options, but **the chosen value is never sent**. `create_donation()` (`afif/donation_api.py`) has no frequency argument, so every donation is saved as `One-Time`. Donors can believe they set up a recurring donation that does not exist.
+- `afif/dibsy.py` only creates one-off checkout payments. The webhook re-fetches the payment, finds the Donation by `gateway_transaction_id`, and never changes a `Paid` donation. This design is kept.
+- `hooks.py` already has a `scheduler_events.daily` entry.
 
-## Dibsy documentation status
+### Gaps between `dibsy.py` and the docs
 
-The Dibsy docs (dibsy.dev) refuse automated fetches (HTTP 403), so this plan was written **without reading them**. What we assume about the API is marked **(unverified)** below. Everything depends on the answers in [Open questions](#open-questions). Phase 1 must not start before D1 to D4 are answered.
+These were found while reading the docs. They affect one-off donations today, and recurring donations depend on them.
 
-Working assumption, based on the task wording and on the shape of the current integration (which matches the Mollie API: `amount.value`, `_links.checkout`, id-only webhooks):
+1. **`failure_reason` is never filled correctly.** `_apply_status` reads `payment.get("failureReason")`, but the docs put it in `details.failureReason` / `details.failureMessage`. Today it always falls back to the status text.
+2. **`settled`, `refunded` and `partially refunded` are not in `STATUS_MAP`,** so they map to `Pending`. If the first webhook we process (or a later re-check) already sees `settled`, the donation stays `Pending` although it was paid.
+3. **`method` is documented as required,** but `create_payment` does not send it. It works today. We need to ask what to send for a hosted checkout where the donor picks the method (D11).
 
-1. Create a Dibsy customer for the donor → `customerId` (unverified: `POST /customers`).
-2. The **first payment** goes through the normal hosted checkout (with 3DS), linked to the customer, and the card is saved → `cardToken` (unverified: `sequenceType: first`, and where the token is returned).
-3. **Later payments** are merchant-initiated: `POST /payments` with `sequenceType: recurring`, `customerId` and `cardToken`, with no checkout page.
-4. Each payment's result arrives on the existing webhook.
+Items 1 and 2 are fixed in phase 1, each with a regression test (see the [phase 1 plan](phase-1-tracer-bullet.md)).
 
 ## Decisions
 
 ### Proposed (need approval)
 
-- **Who schedules.** Two options, chosen by answer D1:
-  - **Option A: Dibsy has a Subscriptions API.** We create the subscription once (amount, interval, start date). Dibsy charges on schedule, and we only handle webhooks, creating a Donation for each charge. Phase 2 shrinks to syncing status.
-  - **Option B: Dibsy only charges a saved token.** Our backend schedules the charges with a Frappe scheduler job. **This plan assumes Option B**, because the task explicitly asks us to integrate `customerId` + `cardToken` + `sequenceType: recurring`, and says cycles are "subject to API capabilities".
-- **One Donation per charge.** Every charge, including the first, is an ordinary `Donation` linked to a new `Recurring Donation` record. Project totals, the Donation Report, the target cap and the webhook keep working unchanged.
-- **Card token storage.** `card_token` is a `Password` field (encrypted at rest), never returned by any API or shown in the frontend.
-- **No double charge.** At most one `Pending` charge per subscription at a time. The scheduler skips a subscription that already has one, and takes a row lock before charging.
-- **Retry policy (failed payments).** Retry after 1 day, then 3 days. After 3 failed attempts in a row, the subscription becomes `Failed` and the donor is notified. Counts and delays live in `Dibsy Settings`.
-- **Project closed / cap reached.** If the project is `Closed`, or the charge is larger than what is left (`AmountExceedsRemainingError`), the charge is skipped and the subscription is `Paused`, and admin is notified. It is not charged and then refunded. (See P5.)
-- **Cancellation.** Admin can cancel from the Desk. The donor cancels through a signed link sent by email/SMS (no login), unless P3 decides otherwise. On cancel, the token is revoked at Dibsy if the API supports it (D6).
-- **Frequencies.** The final list depends on P1. The scheduler computes `next_charge_date` with `add_days` / `add_months` / `add_years`, so adding `Weekly` is a Select option and one branch of code.
+- **Backend scheduling** (see the answer above): a Frappe daily scheduler job charges due subscriptions.
+- **Cards only for recurring**, because this is what the API supports. The recurring option shows only the card method. One-off donations keep every method.
+- **Email is required for recurring donations,** because `POST /customers` requires `name` and `email`. Benefactor (anonymous) donors can still give recurring donations: the email is used only by Dibsy and for receipts, and is not shown publicly (P2).
+- **One Donation per charge.** Every charge is an ordinary `Donation` linked to a new `Recurring Donation`. Project totals, the Donation Report, the target cap and the webhook keep working.
+- **What we store.** Only the token id (`tk_…`, a `Password` field) and its display metadata (last 4, scheme, expiry). Never a card number. The token id is never returned by any guest API.
+- **One Dibsy customer per subscription,** created with the subscription. It is simple, and deleting or voiding affects only that subscription. Reusing a customer per donor is possible later (one customer can hold several tokens).
+- **No double charge.** At most one `Pending` charge per subscription. The scheduler takes a row lock and skips a subscription with a pending charge.
+- **Retry policy.** Retry after 1 day, then 3 days. After 3 failures in a row, the subscription becomes `Failed` and the donor is notified. Values live in `Dibsy Settings` (P10).
+- **Token expiry.** When the card `expiry` or the token `expiresAt` is before the next charge date, the donor is asked to save a new card, before the charge fails (phase 3).
+- **Project closed or cap reached.** The charge is skipped, the subscription becomes `Paused`, and admin is notified. We don't charge and then refund (P5).
+- **Cancellation** voids the token at Dibsy (`DELETE …/card-tokens/{tokenId}`), so no charge is possible even if our scheduler misbehaves. The Dibsy customer is kept, for its payment history.
+- **Frequencies.** The list comes from P1. The scheduler uses `add_days` / `add_months` / `add_years`, so adding a cycle is a Select option and one branch of code.
 
 ## Data model
 
@@ -61,24 +94,26 @@ Working assumption, based on the task wording and on the shape of the current in
 | `currency` | Data | from Dibsy Settings |
 | `frequency` | Select | from P1, e.g. `Weekly / Monthly / Annual` |
 | `status` | Select | `Pending Setup / Active / Paused / Failed / Cancelled`, read-only |
-| `donor_name`, `donor_mobile`, `donor_email`, `is_anonymous` | as in Donation | |
-| `dibsy_customer_id` | Data, read-only | |
-| `card_token` | Password, read-only | never exposed |
-| `card_label` | Data, read-only | e.g. "Visa •••• 4242", if Dibsy returns it (D2) |
-| `start_date` | Date | date of the first successful payment |
+| `donor_name`, `donor_mobile`, `donor_email`, `is_anonymous` | as in Donation | `donor_name` and `donor_email` are reqd |
+| `dibsy_customer_id` | Data, read-only | `ct_…` |
+| `card_token` | Password, read-only | `tk_…`, never exposed |
+| `card_scheme`, `card_last4` | Data, read-only | shown as "VISA •••• 4242" |
+| `card_expiry` | Data, read-only | `MM/YY` |
+| `token_expires_at` | Date, read-only | the token's own `expiresAt` |
+| `start_date` | Date | date of the first successful charge |
 | `next_charge_date` | Date, read-only, indexed | |
 | `last_charge_date` | Date, read-only | |
 | `failed_attempts` | Int, read-only | reset on success |
-| `last_failure_reason` | Small Text, read-only | |
+| `last_failure_reason` | Small Text, read-only | from `details.failureReason` / `failureMessage` |
 | `cancelled_at`, `cancel_reason` | Datetime, Small Text | |
-| `manage_token` | Data, read-only, unique | random secret for the donor's cancel link |
+| `manage_token` | Data, read-only, unique | random secret for the donor's manage link |
 
 ### Changes to `Donation`
 
 | Field | Type | Notes |
 |---|---|---|
 | `recurring_donation` | Link → Recurring Donation, read-only | empty for one-off donations |
-| `sequence_type` | Select `oneoff / first / recurring`, read-only | what was sent to Dibsy |
+| `sequence_type` | Select `oneoff / recurring`, read-only | as sent to Dibsy |
 | `donation_frequency` | existing | copied from the subscription; options aligned with P1 |
 
 ### Changes to `Dibsy Settings`
@@ -92,14 +127,13 @@ Working assumption, based on the task wording and on the shape of the current in
 
 ## Affected areas
 
-- `afif/dibsy.py`: `create_customer()`, a first-payment variant of `create_payment()`, `charge_recurring()`, token handling in the webhook, and optionally `revoke_card_token()`.
-- `afif/donation_api.py`: `create_donation()` accepts `frequency`; new guest endpoints to view and cancel a subscription by `manage_token`.
+- `afif/dibsy.py`: `create_customer()`, `create_card_token()` (Vault, V1), `list_card_tokens()`, `void_card_token()`, `charge_recurring()`, and the webhook. Plus the two gap fixes above.
+- `afif/donation_api.py`: `create_donation()` accepts `frequency`; guest endpoints to view and cancel a subscription by `manage_token`.
 - `afif/afif/doctype/recurring_donation/` (new), plus `donation/donation.json` and `dibsy_settings/dibsy_settings.json`.
-- `afif/hooks.py`: a daily scheduler job `afif.recurring.charge_due_subscriptions` (Option B).
-- New `afif/recurring.py`: scheduling, retries and state changes.
-- Frontend: `DonationDialog.vue` (send `frequency`, show only allowed cycles, explain that the card will be saved); a new page to manage the subscription (`/recurring/<token>`); translations in `src/locales/translations.js`.
-- Notifications: email/SMS for successful setup, a failed charge, a paused/failed subscription and a cancellation.
-- Donation Report: a filter on `recurring_donation` / `sequence_type` (small, phase 4).
+- New `afif/recurring.py`: scheduling, retries, state changes and expiry checks. `afif/hooks.py` gets the daily job.
+- Frontend: `DonationDialog.vue` (send `frequency`, show only allowed cycles, card-only and email-required for recurring, the card-saving step from V1); a manage page `/recurring/<token>`; `src/locales/translations.js`.
+- Notifications: setup confirmed, charge receipt, charge failed, card expiring, subscription paused / failed / cancelled.
+- Donation Report: filter by `recurring_donation` / `sequence_type`.
 - Workspace `Afif`: a shortcut to Recurring Donation.
 
 ## Phases
@@ -108,50 +142,56 @@ Tracer bullet first: phase 1 proves one monthly subscription end to end against 
 
 1. [Phase 1: Tracer bullet, one monthly subscription charged manually](phase-1-tracer-bullet.md)
 2. [Phase 2: Scheduling and configurable cycles](phase-2-scheduling.md)
-3. [Phase 3: Failed payments and retries](phase-3-failed-payments.md)
+3. [Phase 3: Failed payments, retries and card expiry](phase-3-failed-payments.md)
 4. [Phase 4: Cancellation and donor self-service](phase-4-cancellation.md)
 
 ## Go-live prerequisites
 
-- Recurring / tokenization is enabled on Afif's Dibsy merchant account (D3), in test and production.
-- Answers D1 to D4 are received and this plan is reconciled with them.
+- Recurring charges and the Vault are enabled on Afif's Dibsy merchant account, in test and production (D3).
+- The Vault page is received, V1 and V2 are answered, and this plan is reconciled with them.
 - `bench restart` on the server after the Python changes (gunicorn `--preload`), and `migrate` + `clear-cache` after the hooks and DocType changes.
-- Donor-facing wording about saving the card and recurring charges is approved (P7). Terms may need legal or compliance review.
-- Until phase 1 ships, the frequency options in `DonationDialog.vue` are hidden (P8), because today they mislead donors.
+- Donor-facing wording about saving the card and recurring charges is approved (P7).
+- Until phase 1 ships, the frequency options in `DonationDialog.vue` are hidden (P8).
 
 ## Open questions
 
-### For Dibsy (from the docs or their team)
+Status: **Answered** = from the pasted docs; **Partly**; **Open**.
 
-| # | Question | Blocks |
-|---|---|---|
-| D1 | Does Dibsy have built-in subscription scheduling (a Subscriptions API with interval / times / start date)? Or does it only charge a saved card token, so the merchant must schedule? | The whole design (Option A vs B), phase 2 |
-| D2 | Exact recurring flow: the values of `sequenceType` (`oneoff` / `first` / `recurring`?). How the first payment saves the card. Where `cardToken` is returned (payment response, customer endpoint, webhook?). The required fields for a recurring charge (`customerId`, `cardToken`, `method`?). Is card brand / last 4 digits returned? | Phase 1 |
-| D3 | Does recurring / tokenization need to be enabled on our merchant account? Is it available in the test environment with test cards? | Phase 1, go-live |
-| D4 | Customers API: endpoints and fields (`POST /customers`, `GET /customers/{id}`). Can one customer hold several tokens? Should we reuse a customer per donor mobile/email? | Phase 1 |
-| D5 | Are recurring charges merchant-initiated without 3DS? What happens if the issuer asks for authentication on a recurring charge? Is the result synchronous, or only through the webhook? | Phases 1 and 3 |
-| D6 | Can a `cardToken` be deleted or revoked? Can a subscription (if D1 = yes) be cancelled or paused through the API? | Phase 4 |
-| D7 | The list of statuses and `failureReason` codes for recurring payments. Which ones are permanent (expired card, stolen card) and which are temporary (insufficient funds)? Does Dibsy retry on its own? | Phase 3 |
-| D8 | Can Apple Pay / Google Pay be saved for recurring use, or only cards? Does the hosted checkout limit the first payment to cards when `sequenceType: first`? | Phase 1, UX |
-| D9 | Card expiry: does Dibsy update the token when the card is renewed (account updater), or do we have to ask the donor for a new card? | Phase 3 |
-| D10 | Webhooks: is it the same `webhookUrl` per payment for recurring charges? Are there customer- or subscription-level events? Is the source IP still fixed (54.254.52.196)? | Phase 1 |
+### For Dibsy (docs or their team)
+
+| # | Question | Status | Blocks |
+|---|---|---|---|
+| V1 | **Vault API:** how is a card token created? Hosted page, Dibsy.js / iframe card form, or a server call? How is it linked to a `customerId`? Does it run 3DS or a verification charge? Please send the `/vault` page. | **Open** | Phase 1 |
+| V2 | **First charge:** after the token is created, do we charge the first payment as `recurring` with that token? Or does the donor pay a normal checkout that also saves the card? Can a checkout payment with `customerId` save the card to the Vault? | **Open** | Phase 1 |
+| D1 | Built-in subscription scheduling? | **Answered (docs):** no subscription resource; `recurring` is a per-payment flag. Confirm in writing. | — |
+| D2 | `sequenceType` values and the fields for a recurring charge | **Answered:** `oneoff` / `recurring`; `customerId` + `cardToken` + `method: creditcard`. Token comes from the Vault (V1). | — |
+| D3 | Do recurring charges / the Vault need enabling on our merchant account? Are they available in test mode, and with which test cards? | **Open** | Phase 1, go-live |
+| D4 | Customers API | **Answered:** create (`name`, `email` reqd), retrieve, delete, list payments, list card tokens. One customer can hold several tokens. | — |
+| D5 | Are recurring charges merchant-initiated without 3DS? Is `redirectUrl` still required, and used, when no donor is present? Is the result returned in the create response, or only through the webhook? | **Open** | Phases 1, 3 |
+| D6 | Revoke a token / cancel | **Answered:** `DELETE /v2/customers/{id}/card-tokens/{tokenId}`. Open part: does `DELETE /customers/{id}` also void its tokens? | Phase 4 |
+| D7 | The list of `details.failureReason` codes. Which are permanent (expired or stolen card) and which are temporary (insufficient funds)? Does Dibsy retry failed recurring charges itself? | **Partly:** the field location is known; the codes are not | Phase 3 |
+| D8 | Can Apple Pay / Google Pay be used for recurring? | **Answered:** no; only `creditcard` takes a `cardToken`. | — |
+| D9 | Card renewal: when a card is reissued, is the token updated? What decides the token's `expiresAt`, and can a token be renewed? | **Partly:** both `expiry` and `expiresAt` are exposed; renewal is unknown | Phase 3 |
+| D10 | Webhooks for recurring charges: same per-payment `webhookUrl`? Any customer or token events? Is the source IP still `54.254.52.196`? Please send the `/webhooks` page. | **Open** | Phase 1 |
+| D11 | `method` is documented as required on `POST /payments`, but our one-off checkout doesn't send it and works. What should we send when the donor picks the method on the hosted checkout? | **Open** | Phase 1 (gap 3) |
+| D12 | What do `succeeded`, `settled` and `authorized` mean? Can a recurring charge stay `open` or `authorized`? Please send the `/status-changes` page. | **Open** | Phases 1, 3 |
 
 ### For the product owner / client
 
 | # | Question | Blocks |
 |---|---|---|
 | P1 | Which cycles do we offer? The field today has `Daily / Monthly / Annual`, and the task mentions `Weekly`. Daily charges are costly in fees and fail more often. Suggested: `Weekly / Monthly / Annual`. | Phase 2 |
-| P2 | Is recurring allowed for every project, or only some (e.g. open-ended programs, or projects with no Required Amount)? | Phase 1 |
+| P2 | Is recurring allowed for every project, or only some (e.g. open-ended programs, or projects with no Required Amount)? Is it OK that recurring donors must give a name and email (Dibsy requires them), even as benefactors? | Phase 1 |
 | P3 | Does the donor need an account to manage subscriptions, or is a signed link by email/SMS enough? | Phase 4 |
 | P4 | Can the donor change the amount, cycle or card, or only cancel (and then subscribe again)? | Phase 4 |
-| P5 | When the project closes or reaches its target: pause the subscription, cancel it, or move it to another project or program? | Phases 2 and 3 |
-| P6 | Which charge day? The same day of month as the first payment (and what about the 29th to 31st?), or a fixed day for everyone? | Phase 2 |
-| P7 | Donor communication: wording of the consent text, and receipts for each charge (email, SMS, both?). | Phases 1 and 3 |
+| P5 | When the project closes or reaches its target: pause the subscription, cancel it, or move it to another project or program? | Phases 2, 3 |
+| P6 | Which charge day? The same day as the first charge (and what about the 29th to 31st?), or a fixed day for everyone? | Phase 2 |
+| P7 | Donor communication: the consent text, and a receipt for each charge (email, SMS, both?). | Phases 1, 3 |
 | P8 | Should the current frequency options in the donation dialog be hidden until this feature ships? They are shown today but have no effect. | Before phase 1 |
 | P9 | Is an end date or a number of payments needed (e.g. "12 months"), or does it run until cancelled? | Phase 2 |
 | P10 | Retry policy: are 3 attempts (after 1 and 3 days) acceptable? Who is notified internally when a subscription fails? | Phase 3 |
 
 ## Open items
 
-- If D1 = yes (Option A), phase 2 is rewritten to create and sync a Dibsy subscription instead of running our scheduler. Phases 3 and 4 are adjusted to the subscription API.
-- Refunds are out of scope (no confirmed Dibsy refund API; see `spec/donation_target_cap`).
+- Refunds: Dibsy documents a refund API (`POST /v2/payments/{id}/refunds`). It is out of scope here, but it answers the refund question in `spec/donation_target_cap`.
+- NAPS, Apple Pay and Google Pay stay one-off only.

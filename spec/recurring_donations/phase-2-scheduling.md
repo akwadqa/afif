@@ -1,6 +1,6 @@
 # Phase 2: Scheduling and configurable cycles
 
-Assumes **Option B** (our backend schedules). If D1 says Dibsy has a Subscriptions API, this phase is rewritten to create and sync the Dibsy subscription instead.
+Dibsy has no subscription scheduling (see [plan.md](plan.md#answer-who-schedules)), so our backend decides when to charge.
 
 ## Goal
 
