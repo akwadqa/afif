@@ -99,7 +99,7 @@ These affect one-off donations today. Recurring donations depend on them being f
   - Weekly: the same weekday.
   - Annual: the same date. Feb 29 becomes Feb 28 in non-leap years.
 - **Cards only for recurring**, because that is what the API supports. NAPS, Apple Pay and Google Pay stay available for one-off donations.
-- **Our own card form (Dibsy.JS)** for recurring donations only. One-off donations keep the hosted checkout.
+- **Our own card form (Dibsy.JS)** for recurring donations only. One-off donations keep the hosted checkout. **Withdrawn on 2026-12-29:** card details are to be entered on Dibsy's page only, see [phase 5](phase-5-dibsy-card-page.md).
 - **Recorded consent:** a required checkbox. `consent_at`, `consent_ip` and `consent_text` are stored on the subscription.
 - **One Donation per charge,** linked to the `Recurring Donation`. Totals, the Donation Report and the target cap stay unchanged.
 - **Stored card data:** only the token id (`Password` field) and its display metadata. Never a card number. The token id is never returned by a guest API.
@@ -179,6 +179,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 2. [Phase 2: Scheduling, cycles and reminders](phase-2-scheduling.md)
 3. [Phase 3: Failed payments, retries and card expiry](phase-3-failed-payments.md)
 4. [Phase 4: Cancellation and donor self-service](phase-4-cancellation.md)
+5. [Phase 5: Card entry on Dibsy's page only](phase-5-dibsy-card-page.md)
 
 ## Testing environment
 
