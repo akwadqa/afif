@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import random_string
+from frappe.utils import add_to_date, now_datetime, random_string
 
 from afif import dibsy
 
@@ -143,3 +143,74 @@ class TestWebhook(DibsyTestCase):
 			)
 
 		self.assertEqual(self.status_of(donation), "Paid")
+
+
+class TestReconcilePendingDonations(DibsyTestCase):
+	def reconcile(self, statuses, **kwargs):
+		"""Run the job with Dibsy answering from `statuses` (payment id -> status); others stay open."""
+
+		def fetch(payment_id):
+			status = statuses.get(payment_id, "open")
+			if isinstance(status, Exception):
+				raise status
+			return dibsy_payment(payment_id, status)
+
+		kwargs.setdefault("min_age_minutes", 0)
+		with patch.object(dibsy, "fetch_payment", side_effect=fetch):
+			return dibsy.reconcile_pending_donations(**kwargs)
+
+	def set_created(self, donation, **delta):
+		frappe.db.set_value(
+			"Donation", donation.name, "creation", add_to_date(now_datetime(), **delta), update_modified=False
+		)
+
+	def test_stuck_donations_get_their_dibsy_status(self):
+		paid = self.make_donation()
+		expired = self.make_donation()
+
+		self.reconcile({paid.gateway_transaction_id: "succeeded", expired.gateway_transaction_id: "expired"})
+
+		self.assertEqual(self.status_of(paid), "Paid")
+		self.assertEqual(self.status_of(expired), "Failed")
+		self.assertEqual(self.donated_amount(), 100)
+
+	def test_recent_old_final_and_untracked_donations_are_skipped(self):
+		recent = self.make_donation()
+		old = self.make_donation()
+		self.set_created(old, days=-10)
+		failed = self.make_donation(payment_status="Failed")
+		untracked = self.make_donation()
+		untracked.db_set("gateway_transaction_id", None)
+		succeeded = {d.gateway_transaction_id: "succeeded" for d in (recent, old, failed)}
+
+		self.reconcile(succeeded, min_age_minutes=30)
+
+		self.assertEqual(self.status_of(recent), "Pending")
+		self.assertEqual(self.status_of(old), "Pending")
+		self.assertEqual(self.status_of(failed), "Failed")
+		self.assertEqual(self.status_of(untracked), "Pending")
+
+	def test_dry_run_reports_without_changing_anything(self):
+		donation = self.make_donation()
+
+		summary = self.reconcile({donation.gateway_transaction_id: "settled"}, dry_run=1)
+
+		self.assertEqual(self.status_of(donation), "Pending")
+		row = next(r for r in summary["rows"] if r["donation"] == donation.name)
+		self.assertEqual((row["dibsy_status"], row["would_become"]), ("settled", "Paid"))
+
+	def test_one_fetch_error_does_not_stop_the_others(self):
+		broken = self.make_donation()
+		paid = self.make_donation()
+
+		# The job rolls back a failed donation; keep the test's own data
+		with patch.object(frappe.db, "rollback"):
+			summary = self.reconcile(
+				{
+					broken.gateway_transaction_id: ConnectionError("Dibsy unreachable"),
+					paid.gateway_transaction_id: "succeeded",
+				}
+			)
+
+		self.assertIn(broken.name, summary["errors"])
+		self.assertEqual(self.status_of(paid), "Paid")
