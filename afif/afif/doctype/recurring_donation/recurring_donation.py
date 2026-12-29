@@ -188,6 +188,16 @@ class RecurringDonation(Document):
 				queue_failure_notice(donation, self.apply_failure(donation.failure_code))
 		self.save(ignore_permissions=True)
 
+	def skip_cycle(self):
+		"""Leave out the cycle that is due and wait for the next one, which gets its own reminder."""
+		skipped_through = max(getdate(), getdate(self.next_charge_date))
+		self.db_set(
+			{
+				"next_charge_date": next_due_date_after(self.start_date, self.frequency, skipped_through),
+				"failed_attempts": 0,
+			}
+		)
+
 	def is_latest_charge(self, donation):
 		latest = frappe.get_all(
 			"Donation",

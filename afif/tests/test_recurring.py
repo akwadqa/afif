@@ -10,6 +10,7 @@ from frappe.utils import add_days, add_to_date, getdate, now_datetime
 
 from afif import dibsy, recurring
 from afif.afif.doctype.donation_project.donation_project import credit_donation
+from afif.afif.doctype.recurring_donation.recurring_donation import next_due_date_after
 from afif.afif.doctype.recurring_donation.test_recurring_donation import RecurringTestCase
 from afif.tests.test_dibsy import dibsy_payment
 
@@ -139,15 +140,21 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		self.assertIn(subscription.name, summary["stopped"])
 		self.assertEqual(self.subscription(subscription).status, "Cancelled")
 
-	def test_unpublished_project_is_skipped_and_kept(self):
-		subscription = self.due_subscription()
+	def test_unpublished_project_leaves_the_cycle_out_and_keeps_the_subscription(self):
+		subscription = self.due_subscription(add_days(getdate(), -2), failed_attempts=1)
 		frappe.db.set_value("Donation Project", self.project.name, "published", 0)
 
 		summary = self.run_job()
 
 		self.assertIn(subscription.name, summary["skipped"])
 		self.assertEqual(self.charges(subscription), [])
-		self.assertEqual(self.subscription(subscription).status, "Active")
+		after = self.subscription(subscription)
+		self.assertEqual((after.status, after.failed_attempts), ("Active", 0))
+		self.assertEqual(after.next_charge_date, next_due_date_after(after.start_date, "Monthly", getdate()))
+
+		frappe.db.set_value("Donation Project", self.project.name, "published", 1)
+		self.run_job()
+		self.assertEqual(self.charges(subscription), [])
 
 	def test_our_own_account_error_pauses_the_run_and_costs_no_donor_anything(self):
 		from afif.tests.test_dibsy import http_error
@@ -425,6 +432,16 @@ class TestChargeReminders(SchedulerTestCase):
 			if call.kwargs["reference_name"] == subscription.name
 		]
 		self.assertEqual(len(emails), 1)
+
+	def test_an_unpublished_project_gets_no_reminder_and_no_charge_for_that_cycle(self):
+		charge_date = add_days(getdate(), 2)
+		subscription = self.due_subscription(charge_date)
+		frappe.db.set_value("Donation Project", self.project.name, "published", 0)
+
+		summary = self.run_job()
+
+		self.assertNotIn(subscription.name, summary["sent"])
+		self.assertGreater(self.subscription(subscription).next_charge_date, getdate(charge_date))
 
 	def test_the_next_cycle_gets_its_own_reminder(self):
 		subscription = self.due_subscription(add_days(getdate(), 2))

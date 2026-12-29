@@ -93,7 +93,9 @@ def _charge_due(name, today):
 		notify(subscription, "stopped")
 		return "stopped"
 	except frappe.DoesNotExistError:
-		# Unpublished: maybe only for a while, so the subscription is kept for an admin to decide
+		# Unpublished: maybe only for a while, so the subscription is kept. This cycle is left out, or the
+		# donor would be charged without notice on the day the project is published again.
+		subscription.skip_cycle()
 		frappe.log_error(
 			title=f"Recurring charge skipped for {name}: project not published",
 			message=subscription.donation_project,
@@ -244,6 +246,12 @@ def send_charge_reminders():
 			continue
 		try:
 			subscription = frappe.get_doc("Recurring Donation", row.name)
+			if not frappe.db.get_value("Donation Project", subscription.donation_project, "published"):
+				# Left out already, so that publishing the project before that date doesn't charge without
+				# a reminder
+				subscription.skip_cycle()
+				frappe.db.commit()
+				continue
 			notify(subscription, "reminder", date=charge_date)
 			subscription.db_set("reminder_sent_for", charge_date)
 			frappe.db.commit()
