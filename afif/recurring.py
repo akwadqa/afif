@@ -313,16 +313,18 @@ MESSAGES.update(
 			"en": {
 				"subject": "Please confirm your {frequency} donation",
 				"body": "Dear {name}, your bank asks you to confirm your {frequency} donation of {amount} "
-				"for {project} with 3-D Secure. The link is valid for 15 minutes.",
+				"for {project} with 3-D Secure. The link is valid for 15 minutes. If it has expired, you "
+				"can complete the payment later from your donation page.",
 				"sms": "{organization}: your bank asks you to confirm your {frequency} donation of {amount}. "
-				"The link is valid for 15 minutes: {checkout_url}",
+				"The link is valid for 15 minutes: {checkout_url} If it has expired: {manage_url}",
 			},
 			"ar": {
 				"subject": "يرجى تأكيد تبرعك {frequency}",
 				"body": "عزيزي {name}، يطلب البنك تأكيد تبرعك {frequency} بمبلغ {amount} لمشروع {project} "
-				"عبر 3-D Secure. الرابط صالح لمدة 15 دقيقة.",
+				"عبر 3-D Secure. الرابط صالح لمدة 15 دقيقة، وإن انتهت صلاحيته يمكنك إتمام الدفع لاحقاً من "
+				"صفحة تبرعك.",
 				"sms": "{organization}: يطلب البنك تأكيد تبرعك {frequency} بمبلغ {amount}. "
-				"الرابط صالح لمدة 15 دقيقة: {checkout_url}",
+				"الرابط صالح لمدة 15 دقيقة: {checkout_url} وإن انتهت صلاحيته: {manage_url}",
 			},
 		},
 	}
