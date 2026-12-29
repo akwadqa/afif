@@ -50,6 +50,14 @@ class Donation(Document):
 
 			credit_donation(self.donation_project, self.amount)
 
+		if (
+			self.recurring_donation
+			and self.payment_status in ("Paid", "Failed")
+			and self.has_value_changed("payment_status")
+		):
+			subscription = frappe.get_doc("Recurring Donation", self.recurring_donation, for_update=True)
+			subscription.on_charge_result(self)
+
 	@staticmethod
 	def normalize_mobile(mobile):
 		mobile = (mobile or "").strip().replace(" ", "")

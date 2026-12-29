@@ -4,8 +4,11 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import getdate
 
+from afif import dibsy
 from afif.afif.doctype.donation.donation import Donation
+from afif.afif.doctype.donation_project.donation_project import get_open_project
 
 RECURRING_FREQUENCIES = ("Weekly", "Monthly", "Annual")
 
@@ -30,3 +33,49 @@ class RecurringDonation(Document):
 			)
 		if not self.currency:
 			self.currency = frappe.get_single("Dibsy Settings").get_currency()
+
+	@frappe.whitelist()
+	def charge_now(self):
+		"""Charge the saved card once, by hand: the tracer bullet for the scheduler in phase 2."""
+		frappe.only_for("System Manager")
+		if self.status != "Active":
+			frappe.throw(_("Only an active recurring donation can be charged."))
+		get_open_project(self.donation_project, self.amount)
+		return dibsy.charge_recurring(self)
+
+	def on_charge_result(self, donation):
+		"""Called when one of this subscription's Donations becomes Paid or Failed."""
+		if donation.payment_status == "Paid":
+			charge_date = getdate(donation.paid_at)
+			if self.status == "Pending Setup":
+				# The first charge passed 3-D Secure, which validates the card token for later charges
+				self.status = "Active"
+				self.start_date = charge_date
+				self.update_card_details()
+			self.last_charge_date = charge_date
+			self.failed_attempts = 0
+			self.last_failure_reason = None
+		elif donation.payment_status == "Failed":
+			# A failed first charge leaves the subscription in Pending Setup, so it is never charged again.
+			# Retries and the Failed status come with phase 3.
+			self.last_failure_reason = donation.failure_reason
+		self.save(ignore_permissions=True)
+
+	def update_card_details(self):
+		"""Copy the card's display details from Dibsy. Never fails the charge: they are for display only."""
+		try:
+			card_token = self.get_password("card_token", raise_exception=False)
+			tokens = dibsy.list_card_tokens(self.dibsy_customer_id)
+			token = next((t for t in tokens if t.get("id") == card_token), None)
+			if not token:
+				frappe.log_error(title=f"Dibsy card token not listed for {self.name}", message=str(tokens))
+				return
+			self.card_scheme = token.get("cardScheme")
+			self.card_last4 = token.get("cardLast4")
+			self.card_expiry = token.get("expiry")
+			# expiresAt is an ISO timestamp; only the date matters for expiry warnings
+			self.token_expires_at = getdate(token["expiresAt"][:10]) if token.get("expiresAt") else None
+		except Exception:
+			frappe.log_error(
+				title=f"Dibsy card details failed for {self.name}", message=frappe.get_traceback()
+			)
