@@ -196,6 +196,10 @@ class ChargeNotAllowedError(frappe.ValidationError):
 	"""The subscription can't be charged as it is now. Nothing was sent to Dibsy."""
 
 
+class DibsyUnreachableError(frappe.ValidationError):
+	"""Dibsy gave no usable answer, so a payment may or may not exist."""
+
+
 class DibsyAccountError(frappe.ValidationError):
 	"""Our Dibsy settings or account are at fault, so no subscription can be charged until it is fixed."""
 
@@ -372,7 +376,7 @@ def charge_recurring(subscription, still_due=None):
 			)
 		# Timeout or Dibsy error: the payment may exist, so the Donation stays Pending and blocks further
 		# charges until the webhook brings the payment id, or an admin settles it (daily alert)
-		frappe.throw(_("Unable to reach Dibsy. Please try again shortly."))
+		frappe.throw(_("Unable to reach Dibsy. Please try again shortly."), DibsyUnreachableError)
 
 	payment_id = res.get("id")
 	if not payment_id:
@@ -380,7 +384,7 @@ def charge_recurring(subscription, still_due=None):
 			title=f"Dibsy recurring charge: missing id for {donation.name}",
 			message=_log_text(res),
 		)
-		frappe.throw(_("Dibsy did not return a valid payment."))
+		frappe.throw(_("Dibsy did not return a valid payment."), DibsyUnreachableError)
 
 	donation.db_set("gateway_transaction_id", payment_id, commit=True)
 	status = (res.get("status") or "").strip().lower()

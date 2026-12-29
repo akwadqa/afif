@@ -935,6 +935,29 @@ class TestPayFromManagePage(SchedulerTestCase):
 		self.assertEqual(response.http_status_code, 402)
 		self.assertEqual(response.data["status"], "Active")
 
+	def test_only_a_problem_with_dibsy_is_a_503(self):
+		from afif.tests.test_dibsy import http_error
+
+		for answer in (requests.Timeout("read timed out"), http_error(401, {}), {"status": "open"}):
+			with self.subTest(answer=answer):
+				response, _post = self.pay(self.retrying(), answer)
+				self.assertEqual(response.http_status_code, 503)
+
+		no_card = self.retrying()
+		no_card.db_set("dibsy_customer_id", None)
+		response, post = self.pay(no_card, self.step_up())
+		self.assertEqual((response.http_status_code, response.data["status"]), (409, "Active"))
+		post.assert_not_called()
+
+	def test_an_unpublished_project_is_not_a_gateway_problem(self):
+		subscription = self.retrying()
+		frappe.db.set_value("Donation Project", self.project.name, "published", 0)
+
+		response, post = self.pay(subscription, self.step_up())
+
+		self.assertEqual((response.http_status_code, response.data["status"]), (409, "Active"))
+		post.assert_not_called()
+
 	def test_a_closed_project_stops_the_subscription(self):
 		subscription = self.retrying()
 		credit_donation(self.project.name, 10000)

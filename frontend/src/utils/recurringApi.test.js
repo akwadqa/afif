@@ -105,5 +105,8 @@ describe("helpers", () => {
 		expect(payErrorKey(409)).toBe("cannotPayNow")
 		expect(payErrorKey(429)).toBe("tooManyRequests")
 		expect(payErrorKey(503)).toBe("gatewayUnavailable")
+		for (const status of [404, 500, undefined]) {
+			expect(payErrorKey(status)).toBe("somethingWrong")
+		}
 	})
 })

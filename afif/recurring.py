@@ -198,6 +198,8 @@ def pay_now(subscription):
 		raise PayRefused(
 			_("This project is no longer accepting donations, so your donation has stopped.")
 		) from None
+	except frappe.DoesNotExistError:
+		raise PayRefused(_("This project isn't accepting donations right now.")) from None
 
 	try:
 		charge = dibsy.charge_recurring(

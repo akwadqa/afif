@@ -483,6 +483,7 @@ export default {
           cannotPayNow: 'لا يمكن إتمام الدفع الآن. يرجى المحاولة لاحقاً.',
           tooManyRequests: 'محاولات كثيرة. يرجى المحاولة لاحقاً.',
           gatewayUnavailable: 'تعذر الاتصال ببوابة الدفع. يرجى المحاولة بعد قليل.',
+          somethingWrong: 'حدث خطأ ما. يرجى المحاولة مرة أخرى.',
         },
       },
       dialog: {
@@ -1532,6 +1533,7 @@ export default {
           cannotPayNow: 'The payment can\'t be made right now. Please try again later.',
           tooManyRequests: 'Too many attempts. Please try again later.',
           gatewayUnavailable: 'The payment gateway couldn\'t be reached. Please try again shortly.',
+          somethingWrong: 'Something went wrong. Please try again.',
         },
       },
       dialog: {

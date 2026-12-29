@@ -75,5 +75,6 @@ export function payErrorKey(status) {
 	if (status === 402) return "cardDeclined"
 	if (status === 409) return "cannotPayNow"
 	if (status === 429) return "tooManyRequests"
-	return "gatewayUnavailable"
+	if (status === 503) return "gatewayUnavailable"
+	return "somethingWrong"
 }

@@ -403,8 +403,16 @@ def pay_recurring(manage_token, lang=None):
 		status_code = 402 if isinstance(exc, dibsy.RecurringChargeError) else 409
 		subscription.reload()
 		return gen_response(status_code, str(exc), recurring.manage_view(subscription, lang))
-	except frappe.ValidationError as exc:
-		# Dibsy unreachable: the charge may exist, so the page asks the donor to come back later
+	except (dibsy.DibsyUnreachableError, dibsy.DibsyAccountError) as exc:
+		# The charge may exist, or can't be made until we fix our side: the page asks to come back later
 		frappe.clear_messages()
 		return gen_response(503, str(exc))
+	except frappe.ValidationError as exc:
+		# Something is wrong with this subscription, e.g. it has no card token: trying again won't help
+		frappe.log_error(
+			title=f"Payment from the manage page failed for {subscription.name}",
+			message=dibsy.without_card_token(frappe.get_traceback()),
+		)
+		frappe.clear_messages()
+		return gen_response(409, str(exc), recurring.manage_view(subscription, lang))
 	gen_response(200, "OK", {"payment_url": payment_url})
