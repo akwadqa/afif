@@ -52,6 +52,7 @@
 - 2026-12-29 (review of PR #18): sign-ups still in `Pending Setup` after 24 hours, with no payment in progress, are cancelled by a daily job without a message.
 - 2026-12-29 (review of PR #18): new message kind `final_receipt`, for a payment already in progress when the donation ended, and new wording for `card_expiring`. Drafts, to be approved by the client with the others.
 - 2026-12-29 (review of PR #18): a **Charge now** that fails before the due date keeps the schedule. It used to be retried the next day, and the donor was then charged again on the due date.
+- 2026-12-29 (review of PR #18): confirmed that a subscription whose amount is more than the project still needs is cancelled, as in phase 2. No code change.
 
 ## Verification (phase 1)
 
@@ -93,7 +94,6 @@
 
 ## Open issues
 
-- To decide: a subscription whose amount is more than the project still needs is cancelled (phase 2 rule). Keep that, or keep the subscription?
 - To approve: the `commit()` calls around Dibsy requests. Without the one before a charge, a timeout would roll back the Donation and the next run would charge again.
 - The Dibsy test environment (on-demand enabled, keys) is needed to close each phase.
 - Email and SMS sending channels on the dev and production sites: to be checked at the end of all phases.
