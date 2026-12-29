@@ -15,6 +15,7 @@ from afif.afif.doctype.donation_project.donation_project import (
 	ProjectClosedError,
 	get_open_project,
 )
+from afif.afif.doctype.recurring_donation.recurring_donation import ALERT_FAILURES
 
 PROJECT_CLOSED = "Project closed"
 
@@ -72,8 +73,14 @@ def _charge_due(name, today):
 		)
 		return "skipped"
 
-	dibsy.charge_recurring(subscription)
+	after_charge(subscription, dibsy.charge_recurring(subscription))
 	return "charged"
+
+
+def after_charge(subscription, charge):
+	"""A later charge that needs 3-D Secure again (step-up): the donor isn't there, so send them the link."""
+	if charge.get("status") == "open" and charge.get("checkout_url"):
+		notify(subscription, "step_up", checkout_url=charge["checkout_url"])
 
 
 def _has_charge(name, filters):
@@ -96,6 +103,8 @@ def send_charge_reminders():
 		"Recurring Donation",
 		filters={
 			"status": "Active",
+			# While retrying, the failed-charge message already gave the date of the next try
+			"failed_attempts": 0,
 			"next_charge_date": ("between", [add_days(today, 1), add_days(today, longest)]),
 		},
 		fields=["name", "frequency", "next_charge_date", "reminder_sent_for"],
@@ -175,6 +184,101 @@ MESSAGES = {
 	},
 }
 
+MESSAGES.update(
+	{
+		"charge_failed": {
+			"en": {
+				"subject": "We couldn't charge your {frequency} donation",
+				"body": "Dear {name}, we couldn't charge your {frequency} donation of {amount} for "
+				"{project}. {reason} We will try again on {next_date}.",
+				"sms": "{organization}: we couldn't charge your {frequency} donation of {amount} for "
+				"{project}. {reason} We will try again on {next_date}.",
+			},
+			"ar": {
+				"subject": "تعذّر خصم تبرعك {frequency}",
+				"body": "عزيزي {name}، تعذّر خصم تبرعك {frequency} بمبلغ {amount} لمشروع {project}. {reason} "
+				"سنحاول مرة أخرى بتاريخ {next_date}.",
+				"sms": "{organization}: تعذّر خصم تبرعك {frequency} بمبلغ {amount} لمشروع {project}. {reason} "
+				"سنحاول مرة أخرى بتاريخ {next_date}.",
+			},
+		},
+		"failed": {
+			"en": {
+				"subject": "Your {frequency} donation has stopped",
+				"body": "Dear {name}, we couldn't charge your card for your {frequency} donation of {amount} "
+				"for {project}, so the donation has stopped and your card will not be charged again. "
+				"{reason} You are welcome to subscribe again with a new card.",
+				"sms": "{organization}: we couldn't charge your card, so your {frequency} donation for "
+				"{project} has stopped. {reason} You can subscribe again with a new card: {donate_url}",
+			},
+			"ar": {
+				"subject": "توقف تبرعك {frequency}",
+				"body": "عزيزي {name}، تعذّر خصم تبرعك {frequency} بمبلغ {amount} لمشروع {project} من بطاقتك، "
+				"لذلك توقف التبرع ولن يُخصم أي مبلغ آخر. {reason} يسعدنا أن تشترك من جديد ببطاقة أخرى.",
+				"sms": "{organization}: تعذّر الخصم من بطاقتك، لذلك توقف تبرعك {frequency} لمشروع {project}. "
+				"{reason} يمكنك الاشتراك من جديد ببطاقة أخرى: {donate_url}",
+			},
+		},
+		"step_up": {
+			"en": {
+				"subject": "Please confirm your {frequency} donation",
+				"body": "Dear {name}, your bank asks you to confirm your {frequency} donation of {amount} "
+				"for {project} with 3-D Secure. The link is valid for 15 minutes.",
+				"sms": "{organization}: your bank asks you to confirm your {frequency} donation of {amount}. "
+				"The link is valid for 15 minutes: {checkout_url}",
+			},
+			"ar": {
+				"subject": "يرجى تأكيد تبرعك {frequency}",
+				"body": "عزيزي {name}، يطلب البنك تأكيد تبرعك {frequency} بمبلغ {amount} لمشروع {project} "
+				"عبر 3-D Secure. الرابط صالح لمدة 15 دقيقة.",
+				"sms": "{organization}: يطلب البنك تأكيد تبرعك {frequency} بمبلغ {amount}. "
+				"الرابط صالح لمدة 15 دقيقة: {checkout_url}",
+			},
+		},
+	}
+)
+
+# The button of an email, and the label of its next date, for messages that have them
+ACTIONS = {
+	"failed": {"url": "donate_url", "en": "Donate again", "ar": "تبرّع من جديد"},
+	"step_up": {"url": "checkout_url", "en": "Confirm the payment", "ar": "تأكيد الدفع"},
+	"charge_failed": {"next_label": "retry_date"},
+}
+# Dibsy's failureMessage is English only, so donors get these instead, by failure code. Codes that
+# are about us, or that could alarm the donor, get the general sentence.
+FAILURE_TEXTS = {
+	"en": {
+		"insufficient_funds": "There wasn't enough balance on the card.",
+		"card_declined": "The card's withdrawal limit was reached.",
+		"refused_by_issuer": "The bank refused the payment.",
+		"authentication_failed": "The 3-D Secure check wasn't completed.",
+		"card_expired": "The card has expired.",
+		"invalid_card_number": "The card details are no longer valid.",
+		"invalid_cvv": "The card details are no longer valid.",
+		"possible_fraud": "The bank refused the payment.",
+		"expired": "The payment wasn't confirmed in time.",
+		"": "The payment could not be completed.",
+	},
+	"ar": {
+		"insufficient_funds": "لم يكن رصيد البطاقة كافياً.",
+		"card_declined": "تم بلوغ حد السحب في البطاقة.",
+		"refused_by_issuer": "رفض البنك عملية الدفع.",
+		"authentication_failed": "لم يكتمل التحقق عبر 3-D Secure.",
+		"card_expired": "انتهت صلاحية البطاقة.",
+		"invalid_card_number": "بيانات البطاقة لم تعد صالحة.",
+		"invalid_cvv": "بيانات البطاقة لم تعد صالحة.",
+		"possible_fraud": "رفض البنك عملية الدفع.",
+		"expired": "لم يتم تأكيد عملية الدفع في الوقت المحدد.",
+		"": "تعذّر إتمام عملية الدفع.",
+	},
+}
+
+
+def failure_text(code, lang):
+	texts = FAILURE_TEXTS[lang]
+	return texts.get(code or "", texts[""]) if code is not None else ""
+
+
 FREQUENCY_LABELS = {
 	"en": {"Weekly": "weekly", "Monthly": "monthly", "Annual": "annual"},
 	"ar": {"Weekly": "الأسبوعي", "Monthly": "الشهري", "Annual": "السنوي"},
@@ -188,6 +292,7 @@ DETAIL_LABELS = {
 		"date": "Date",
 		"reference": "Reference",
 		"next_date": "Next charge",
+		"retry_date": "Next try",
 		"card": "Card",
 		"manage": "Manage your donation",
 	},
@@ -198,6 +303,7 @@ DETAIL_LABELS = {
 		"date": "التاريخ",
 		"reference": "المرجع",
 		"next_date": "موعد الخصم القادم",
+		"retry_date": "المحاولة القادمة",
 		"card": "البطاقة",
 		"manage": "إدارة تبرعك",
 	},
@@ -221,6 +327,54 @@ def send_receipt(donation):
 		reference=donation.reference_id,
 		next_date=subscription.next_charge_date,
 	)
+
+
+def queue_failure_notice(donation, decision):
+	"""Tell the donor (and admin when needed) once the failed charge and its outcome are committed."""
+	frappe.enqueue(
+		"afif.recurring.send_failure_notice",
+		donation=donation.name,
+		decision=decision,
+		enqueue_after_commit=True,
+	)
+
+
+def send_failure_notice(donation, decision):
+	donation = frappe.get_doc("Donation", donation)
+	subscription = frappe.get_doc("Recurring Donation", donation.recurring_donation)
+	# An expired step-up has no failure code, only its status in the reason
+	code = donation.failure_code or ("expired" if donation.failure_reason == "expired" else "")
+	if decision == "failed":
+		notify(subscription, "failed", failure_code=code)
+		alert_admins(
+			f"Recurring donation {subscription.name} has failed",
+			f"Its card can no longer be charged ({donation.failure_reason}). The card token was voided "
+			f"and the donor was told to subscribe again. Last charge: {donation.name}.",
+		)
+	else:
+		notify(subscription, "charge_failed", failure_code=code, next_date=subscription.next_charge_date)
+	if donation.failure_code in ALERT_FAILURES:
+		alert_admins(
+			f"Dibsy refused a recurring charge for {subscription.name}",
+			f"Donation {donation.name} failed with {donation.failure_reason}. This points at our server "
+			"or request (e.g. the server IP not allowed by Dibsy), not at the donor's card. "
+			f"It will be tried again on {subscription.next_charge_date}.",
+		)
+
+
+def alert_admins(subject, message):
+	"""Email the users of the alert role in Dibsy Settings. Never fails the caller."""
+	try:
+		from frappe.utils.user import get_users_with_role
+
+		role = frappe.get_single("Dibsy Settings").get_alert_role()
+		recipients = [user for user in get_users_with_role(role) if frappe.utils.validate_email_address(user)]
+		if not recipients:
+			frappe.log_error(title=f"No recipients for the alert: {subject}", message=message)
+			return
+		frappe.sendmail(recipients=recipients, subject=subject, message=message)
+	except Exception:
+		frappe.log_error(title=f"Alert failed: {subject}", message=frappe.get_traceback())
 
 
 def notify(subscription, kind, **values):
@@ -256,7 +410,13 @@ def notify(subscription, kind, **values):
 			)
 
 
-def _render(subscription, kind, date=None, reference=None, next_date=None):
+# Messages after which the subscription has ended, so they carry no manage link
+ENDED = ("stopped", "failed")
+
+
+def _render(
+	subscription, kind, date=None, reference=None, next_date=None, failure_code=None, checkout_url=None
+):
 	lang = subscription.language if subscription.language in ("ar", "en") else "ar"
 	settings = frappe.get_single("Dibsy Settings")
 	organization = (
@@ -277,6 +437,9 @@ def _render(subscription, kind, date=None, reference=None, next_date=None):
 		"date": _format_date(date),
 		"next_date": _format_date(next_date),
 		"manage_url": manage_url(subscription),
+		"reason": failure_text(failure_code, lang),
+		"checkout_url": checkout_url or "",
+		"donate_url": frappe.utils.get_url("/donate"),
 	}
 	texts = MESSAGES[kind][lang]
 
@@ -293,8 +456,9 @@ def _render(subscription, kind, date=None, reference=None, next_date=None):
 		details.append(
 			(labels["card"], f"{subscription.card_scheme or ''} •••• {subscription.card_last4}".strip())
 		)
-	if next_date and kind != "stopped":
-		details.append((labels["next_date"], values["next_date"]))
+	if next_date and kind not in ENDED:
+		details.append((labels[ACTIONS.get(kind, {}).get("next_label", "next_date")], values["next_date"]))
+	action = ACTIONS.get(kind) if "url" in ACTIONS.get(kind, {}) else None
 
 	return {
 		"subject": texts["subject"].format(**values),
@@ -303,8 +467,10 @@ def _render(subscription, kind, date=None, reference=None, next_date=None):
 			"lang": lang,
 			"paragraphs": [texts["body"].format(**values)],
 			"details": details,
-			"manage_url": manage_url(subscription) if kind != "stopped" else None,
+			"manage_url": manage_url(subscription) if kind not in ENDED else None,
 			"manage_label": labels["manage"],
+			"action_url": values[action["url"]] if action else None,
+			"action_label": action[lang] if action else None,
 			"organization": organization,
 		},
 	}

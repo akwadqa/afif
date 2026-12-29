@@ -10,6 +10,7 @@ from frappe.utils import add_days, getdate
 from afif import dibsy, recurring
 from afif.afif.doctype.donation_project.donation_project import credit_donation
 from afif.afif.doctype.recurring_donation.test_recurring_donation import RecurringTestCase
+from afif.tests.test_dibsy import dibsy_payment
 
 
 def deleted():
@@ -284,3 +285,131 @@ class TestChargeReminders(SchedulerTestCase):
 		subscription = self.due_subscription(add_days(getdate(), 1))
 
 		self.assertNotIn(subscription.name, self.run_job()["sent"])
+
+
+class TestFailureNotices(SchedulerTestCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.set_single_value("Dibsy Settings", {"max_failed_attempts": 3, "retry_after_days": "1,3"})
+		self.admins = self.start_patch(
+			patch("frappe.utils.user.get_users_with_role", return_value=["admin@afif.test"])
+		)
+
+	def failed_charge(self, subscription, code=None, status="failed"):
+		donation = self.first_charge(subscription)
+		details = {"failureReason": code, "failureMessage": "Message"} if code else {}
+		with (
+			patch.object(recurring, "queue_failure_notice") as queue,
+			patch.object(dibsy, "_delete", return_value=deleted()),
+		):
+			dibsy._apply_status(
+				donation.name, dibsy_payment(donation.gateway_transaction_id, status, details=details)
+			)
+		return donation, queue
+
+	def emails(self, subject_part):
+		return [
+			call.kwargs for call in self.sendmail.call_args_list if subject_part in call.kwargs["subject"]
+		]
+
+	def test_a_failed_charge_of_an_active_subscription_queues_a_notice(self):
+		subscription = self.due_subscription()
+
+		donation, queue = self.failed_charge(subscription, "insufficient_funds")
+
+		queue.assert_called_once()
+		self.assertEqual(queue.call_args.args[0].name, donation.name)
+		self.assertEqual(queue.call_args.args[1], "retry")
+
+	def test_a_failed_first_charge_still_sends_nothing(self):
+		subscription = self.make_subscription()
+
+		_donation, queue = self.failed_charge(subscription, "insufficient_funds")
+
+		queue.assert_not_called()
+		self.assertEqual(self.subscription(subscription).status, "Pending Setup")
+
+	def test_retry_notice_gives_the_reason_and_the_next_try(self):
+		subscription = self.due_subscription(language="en")
+		donation, _queue = self.failed_charge(subscription, "insufficient_funds")
+
+		recurring.send_failure_notice(donation.name, "retry")
+
+		[email] = self.emails("couldn't charge")
+		self.assertIn("There wasn't enough balance on the card.", email["args"]["paragraphs"][0])
+		retry_date = add_days(getdate(), 1).strftime("%d/%m/%Y")
+		self.assertIn(retry_date, self.send_sms.call_args.kwargs["msg"])
+		self.assertEqual(self.emails("Dibsy refused"), [])
+
+	def test_failed_subscription_invites_the_donor_back_and_alerts_admin(self):
+		subscription = self.due_subscription(language="en")
+		donation, _queue = self.failed_charge(subscription, "card_expired")
+
+		recurring.send_failure_notice(donation.name, "failed")
+
+		[email] = self.emails("has stopped")
+		self.assertIsNone(email["args"]["manage_url"])
+		self.assertTrue(email["args"]["action_url"].endswith("/donate"))
+		[alert] = self.emails("has failed")
+		self.assertEqual(alert["recipients"], ["admin@afif.test"])
+
+	def test_server_side_failures_alert_admin(self):
+		for code in ("ip_not_permitted", "api_error"):
+			with self.subTest(code=code):
+				self.sendmail.reset_mock()
+				subscription = self.due_subscription()
+				donation, _queue = self.failed_charge(subscription, code)
+
+				recurring.send_failure_notice(donation.name, "retry")
+
+				self.assertEqual(len(self.emails("Dibsy refused")), 1)
+
+	def test_a_step_up_sends_the_checkout_link(self):
+		subscription = self.due_subscription(language="en")
+
+		def step_up(path, payload):
+			return {
+				"id": "pt_step_up",
+				"status": "open",
+				"_links": {"checkout": {"href": "https://pay.test/3ds"}},
+			}
+
+		with patch.object(dibsy, "_post", side_effect=step_up), patch.object(frappe.db, "rollback"):
+			recurring.charge_due_subscriptions()
+
+		[email] = self.emails("confirm", subscription)
+		self.assertEqual(email["args"]["action_url"], "https://pay.test/3ds")
+		self.assertIn("https://pay.test/3ds", self.send_sms.call_args.kwargs["msg"])
+
+	def test_charge_now_step_up_also_reaches_the_donor(self):
+		subscription = self.due_subscription()
+		response = {
+			"id": "pt_now",
+			"status": "open",
+			"_links": {"checkout": {"href": "https://pay.test/3ds"}},
+		}
+
+		with patch.object(dibsy, "_post", return_value=response):
+			result = self.subscription(subscription).charge_now()
+
+		self.assertEqual(result["checkout_url"], "https://pay.test/3ds")
+		self.assertEqual(len(self.emails("confirm", subscription)), 1)
+
+	def test_an_expired_step_up_counts_once_and_says_so(self):
+		subscription = self.due_subscription(language="en")
+		donation, queue = self.failed_charge(subscription, status="expired")
+
+		self.assertEqual(self.subscription(subscription).failed_attempts, 1)
+		recurring.send_failure_notice(donation.name, queue.call_args.args[1])
+
+		[email] = self.emails("couldn't charge")
+		self.assertIn("wasn't confirmed in time", email["args"]["paragraphs"][0])
+
+	def test_no_reminder_while_retrying(self):
+		frappe.db.set_single_value("Dibsy Settings", {"reminder_days_monthly": 3, "reminder_days_weekly": 1})
+		subscription = self.due_subscription(add_days(getdate(), 1), frequency="Weekly", failed_attempts=1)
+
+		with patch.object(frappe.db, "rollback"):
+			summary = recurring.send_charge_reminders()
+
+		self.assertNotIn(subscription.name, summary["sent"])

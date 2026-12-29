@@ -9,8 +9,8 @@ from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, getdate
 
 from afif import dibsy
-from afif.afif.doctype.recurring_donation.recurring_donation import due_date, next_due_date_after
 from afif.afif.doctype.donation_project.donation_project import ProjectClosedError, credit_donation
+from afif.afif.doctype.recurring_donation.recurring_donation import due_date, next_due_date_after
 from afif.tests.test_dibsy import DibsyTestCase, dibsy_payment
 
 CARD_TOKEN = {

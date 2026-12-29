@@ -82,7 +82,11 @@ class RecurringDonation(Document):
 		if self.status != "Active":
 			frappe.throw(_("Only an active recurring donation can be charged."))
 		get_open_project(self.donation_project, self.amount)
-		return dibsy.charge_recurring(self)
+		from afif.recurring import after_charge
+
+		charge = dibsy.charge_recurring(self)
+		after_charge(self, charge)
+		return charge
 
 	def stop(self, reason):
 		"""
@@ -136,7 +140,9 @@ class RecurringDonation(Document):
 			self.last_failure_reason = donation.failure_reason
 			# A failed first charge leaves the subscription in Pending Setup, so it is never charged again
 			if self.status == "Active":
-				self.apply_failure(donation.failure_code)
+				from afif.recurring import queue_failure_notice
+
+				queue_failure_notice(donation, self.apply_failure(donation.failure_code))
 		self.save(ignore_permissions=True)
 
 	def is_latest_charge(self, donation):
