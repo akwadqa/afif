@@ -4,6 +4,7 @@
 from unittest.mock import patch
 
 import frappe
+import requests
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, getdate
 
@@ -227,6 +228,43 @@ class TestChargeNow(RecurringTestCase):
 
 		with self.assertRaises(frappe.PermissionError):
 			self.charge_now(subscription)
+
+
+class TestStop(RecurringTestCase):
+	def stop(self, subscription, delete_status=204):
+		response = requests.Response()
+		response.status_code = delete_status
+		with patch.object(dibsy, "_delete", return_value=response) as delete:
+			self.subscription(subscription).stop("Project closed")
+		return delete
+
+	def test_voids_the_token_and_cancels(self):
+		subscription = self.make_subscription(status="Active")
+
+		delete = self.stop(subscription)
+
+		delete.assert_called_once_with("/customers/ct_test_customer/card-tokens/tk_test_token")
+		subscription = self.subscription(subscription)
+		self.assertEqual((subscription.status, subscription.cancel_reason), ("Cancelled", "Project closed"))
+		self.assertTrue(subscription.cancelled_at)
+		self.assertFalse(subscription.get_password("card_token", raise_exception=False))
+
+	def test_cancels_and_keeps_the_token_when_the_void_fails(self):
+		subscription = self.make_subscription(status="Active")
+
+		self.stop(subscription, delete_status=500)
+
+		subscription = self.subscription(subscription)
+		self.assertEqual(subscription.status, "Cancelled")
+		self.assertEqual(subscription.get_password("card_token", raise_exception=False), "tk_test_token")
+
+	def test_stopping_twice_is_harmless(self):
+		subscription = self.make_subscription(status="Active")
+		self.stop(subscription)
+
+		delete = self.stop(subscription)
+
+		delete.assert_not_called()
 
 
 class TestCreateRecurringDonation(RecurringTestCase):

@@ -6,7 +6,8 @@ from dateutil.relativedelta import relativedelta
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import getdate
+from frappe.utils import getdate, now_datetime
+from frappe.utils.password import remove_encrypted_password
 
 from afif import dibsy
 from afif.afif.doctype.donation.donation import Donation
@@ -75,6 +76,28 @@ class RecurringDonation(Document):
 			frappe.throw(_("Only an active recurring donation can be charged."))
 		get_open_project(self.donation_project, self.amount)
 		return dibsy.charge_recurring(self)
+
+	def stop(self, reason):
+		"""
+		Cancel the subscription and void its card token at Dibsy, so it can never be charged again.
+		If Dibsy can't void it, the subscription is still cancelled (the scheduler only charges Active
+		ones) and the token is kept, so the void can be tried again.
+		"""
+		if self.status == "Cancelled":
+			return
+		try:
+			voided = dibsy.void_card_token(self)
+		except Exception:
+			voided = False
+			frappe.log_error(
+				title=f"Dibsy card token void failed for {self.name}", message=frappe.get_traceback()
+			)
+		if voided:
+			remove_encrypted_password(self.doctype, self.name, "card_token")
+		self.status = "Cancelled"
+		self.cancelled_at = now_datetime()
+		self.cancel_reason = reason
+		self.save(ignore_permissions=True)
 
 	def on_charge_result(self, donation):
 		"""Called when one of this subscription's Donations becomes Paid or Failed."""
