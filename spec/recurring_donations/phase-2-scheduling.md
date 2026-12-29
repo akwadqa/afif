@@ -16,7 +16,7 @@ Active subscriptions are charged automatically on their due date, for weekly, mo
 - **A failed scheduled charge** leaves `next_charge_date` unchanged in this phase, so the job tries again the next day. Phase 3 replaces this with the 1 day / 3 days / `Failed` policy. Nothing goes live before phase 3 (one PR for the feature).
 - **At most one attempt a day:** a subscription that already has a charge created today is skipped, so running the job twice charges once, even after a failed charge.
 - **Project closed, or the amount above what is left:** the subscription is stopped (`Cancelled`, reason "Project closed"), the card token is voided at Dibsy, `card_token` is cleared, and the donor is notified.
-- **Project unpublished:** the charge is skipped and logged for an admin, and the subscription is kept, because unpublishing can be temporary.
+- **Project unpublished:** the subscription is kept, because unpublishing can be temporary. That cycle is left out: `next_charge_date` moves to the next one, at the reminder or at the charge, so publishing again never charges without a reminder. Logged for an admin.
 - **Voiding the token:** `DELETE /v2/customers/{id}/card-tokens/{tokenId}` (`204`). A `404` counts as already voided. Any other error is logged, and the subscription is still cancelled locally. Phase 4 adds the retry.
 - **Run time:** both jobs run from a cron at 09:00 site time, so donors don't get messages at midnight.
 - **Messages:** in the donor's language, stored in a new `language` field (`ar` / `en`) on `Recurring Donation`, taken from the dialog's language. Email always (it is required), and SMS too when there is a mobile number. The wording is a draft until the client approves it (go-live prerequisite).

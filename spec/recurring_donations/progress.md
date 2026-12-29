@@ -7,6 +7,7 @@
 | 2. Scheduling, cycles and reminders | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `2b294fc`, `279174e`, `3cc2600`, `fd6e084`, `463a796`, `b0ce15d`, `6b05361`, `96caa9b`, `a57d249` |
 | 3. Failed payments, retries and card expiry | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `3c35ba9`, `5cdc69f`, `10f1b4b`, `0ed8a09`, `ae7bdfa`, `ee47ecb` |
 | 4. Cancellation and self-service | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `a6770f1`, `24def9e`, `a74c3bc`, `e23a614`, `807cc7a`, `73c95f1`, `610aabc`, `9539907`, `a7adfa2`, `1efb30c` |
+| Review fixes (PR #18) | in progress: code done, waiting for bench tests | `9d4785f`, `1632bd7`, `bff4059`, `a43b8cc`, `86fb416`, `e2a04dd`, `991650f`, `92edc1d`, `767e952`, `7d6e609`, `afbea87`, `b1950d1`, `b1c7363`, `ec4fd6f`, `c081b68`, `df57bd4`, `6074cd9`, `fc832f5`, `3bfbf13`, `b0f8ba2`, `8e5ce5a`, `895725b`, `0e9c701` |
 
 ## Deviations
 
@@ -44,6 +45,12 @@
 - 2026-12-29 (phase 4): `vite.config.js` excludes `e2e/` from vitest. The e2e serves the built SPA with a small Node server (`e2e/serve.mjs`) that mimics Frappe's `/assets/afif/frontend` paths, so it runs without a bench. Build into a bench-like copy and pass its folder as `E2E_DIST`, so the tracked `afif/public/frontend` isn't overwritten.
 - 2026-12-29 (review of PR #18): the phase 1 deviation on timeouts is replaced. The webhook now finds a charge whose payment id was never received by `metadata.donation`, so it fetches unknown payments from Dibsy too, and acknowledges them only on a `404`. A `408` counts as a timeout, not as a refusal. Charges still without a payment id after an hour are emailed to the alert role every day (`alert_unconfirmed_charges`), and **Link Dibsy payment** on the Donation settles one by its payment id.
 - 2026-12-29 (review of PR #18): reconciling these charges from `GET /customers/{id}/payments` was left out, because the shape of that answer isn't in our notes.
+- 2026-12-29 (review of PR #18): errors of our side (`api_error`, the new `account_error`, `ip_not_permitted`) no longer count against the donor or message them, and the daily run stops when the Dibsy account or settings are at fault. This replaces the phase 3 rule for `api_error`.
+- 2026-12-29 (review of PR #18): a subscription is locked and its end saved first; the token is then voided by a job (`void_ended_token`). This replaces the phase 3 note on voiding while a webhook is handled. The lock is also held while Dibsy answers a charge, so a cancellation either stops the charge or sees its result.
+- 2026-12-29 (review of PR #18): `amount`, `frequency` and `donation_project` can't be changed after signup (`set_only_once`).
+- 2026-12-29 (review of PR #18): only a key starting with `pk_` is sent to visitors as the public key.
+- 2026-12-29 (review of PR #18): sign-ups still in `Pending Setup` after 24 hours, with no payment in progress, are cancelled by a daily job without a message.
+- 2026-12-29 (review of PR #18): new message kind `final_receipt`, for a payment already in progress when the donation ended, and new wording for `card_expiring`. Drafts, to be approved by the client with the others.
 
 ## Verification (phase 1)
 
@@ -78,12 +85,16 @@
 
 ## Verification (review fixes)
 
-- The repo's test files for `dibsy`, `recurring` and `Recurring Donation` were run with the real controllers on an in-memory stand-in for Frappe, **not on a bench**: 113 of 122 pass, including all the new ones. Each fix was reverted, and its tests failed.
-- The 9 others also fail without these fixes. 4 need the query builder, which the stand-in doesn't have. 5 are mistakes in the tests: `test_a_step_up_sends_the_checkout_link` and `test_charge_now_step_up_also_reaches_the_donor` pass an argument `emails()` doesn't take, and `test_closed_project_stops_the_subscription_and_voids_the_token`, `test_warns_once_when_the_card_expires_before_the_next_charge` and `test_donor_cancels_once_with_an_optional_reason` expect English text for a subscription in Arabic.
-- Not verified: that Dibsy returns `metadata` when a payment is fetched, which finding a lost charge depends on, and the Desk button.
+- The repo's test files for `dibsy`, `recurring` and `Recurring Donation` were run with the real controllers on an in-memory stand-in for Frappe, **not on a bench**: 147 of 148 pass. The other one (`test_filters_by_recurring_donation_and_sequence_type`) needs a real database. Each fix was reverted, and its tests failed. Five mistakes in the older tests were corrected.
+- The stand-in can't show how the row locks behave between two real requests, nor the query of `retry_token_voids`.
+- Frontend: `vitest run` passes (13 files, 111 tests), with the real `DonationDialog.vue` mounted for the closed-dialog fix. `vite build` and the Playwright tests weren't run for these changes.
+- Not verified: that Dibsy returns `metadata` when a payment is fetched, which finding a lost charge depends on; that its public keys start with `pk_`; the Desk button.
 
 ## Open issues
 
+- To decide: a subscription whose amount is more than the project still needs is cancelled (phase 2 rule). Keep that, or keep the subscription?
+- To approve: the `commit()` calls around Dibsy requests. Without the one before a charge, a timeout would roll back the Donation and the next run would charge again.
+- **Charge now** before the due date: when that charge fails, the next try is set to the following days, and the original due date is then charged as well. Not fixed yet.
 - The Dibsy test environment (on-demand enabled, keys) is needed to close each phase.
 - Email and SMS sending channels on the dev and production sites: to be checked at the end of all phases.
 - For Dibsy (task comments): is a webhook sent when an `open` payment expires, and do `expired` / `cancelled` payments carry `details.failureReason`? The code doesn't depend on the answers.

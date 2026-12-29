@@ -194,6 +194,8 @@ Development uses mocked Dibsy calls in unit tests, so it doesn't wait for the sa
 - On-demand payments enabled on the **live** account.
 - `bench restart` after the Python changes (gunicorn `--preload`), and `migrate` + `clear-cache` after the hooks and DocType changes.
 - Consent text and notification wording approved.
+- `test_api_key` / `production_api_key` hold the Dibsy **public** key (`pk_...`), and the secret key is only in the secret key fields. With anything else there, recurring donations stay off.
+- After `migrate`, check in Dibsy Settings that the reminder days are 3 and 1 (patch `set_recurring_reminder_days`).
 - `cdn.dibsy.one` allowed if the site sets a Content Security Policy.
 
 ## Open items
