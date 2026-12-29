@@ -30,6 +30,11 @@ class DibsySettings(Document):
 	def is_recurring_enabled(self):
 		return bool(int(self.is_enabled or 0) and int(self.enable_recurring or 0) and self.get_public_key())
 
+	def get_reminder_days(self, frequency):
+		"""Days before a charge that the donor is reminded; 0 means no reminder."""
+		days = self.reminder_days_weekly if frequency == "Weekly" else self.reminder_days_monthly
+		return max(0, frappe.utils.cint(days))
+
 	def get_merchant_id(self):
 		merchant_id = (self.production_merchant_id if self.is_live() else self.test_merchant_id) or ""
 		return merchant_id.strip()

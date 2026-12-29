@@ -29,7 +29,10 @@
   "success_url",
   "failure_url",
   "recurring_section",
-  "enable_recurring"
+  "enable_recurring",
+  "reminder_days_monthly",
+  "column_break_reminders",
+  "reminder_days_weekly"
  ],
  "fields": [
   {
@@ -178,13 +181,35 @@
    "fieldname": "enable_recurring",
    "fieldtype": "Check",
    "label": "Enable Recurring Donations"
+  },
+  {
+   "default": "3",
+   "depends_on": "enable_recurring",
+   "description": "Days before a monthly or annual charge that the donor is reminded. 0 turns the reminder off.",
+   "fieldname": "reminder_days_monthly",
+   "fieldtype": "Int",
+   "label": "Reminder Days (Monthly and Annual)",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_reminders",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "depends_on": "enable_recurring",
+   "description": "Days before a weekly charge that the donor is reminded. 0 turns the reminder off.",
+   "fieldname": "reminder_days_weekly",
+   "fieldtype": "Int",
+   "label": "Reminder Days (Weekly)",
+   "non_negative": 1
   }
  ],
  "icon": "fa fa-credit-card",
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-29 12:00:00.000000",
+ "modified": "2026-12-29 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Dibsy Settings",

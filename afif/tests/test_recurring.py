@@ -206,3 +206,81 @@ class TestReceipts(SchedulerTestCase):
 		recurring.send_receipt(donation.name)
 
 		self.send_sms.assert_called_once()
+
+
+class TestChargeReminders(SchedulerTestCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.set_single_value("Dibsy Settings", {"reminder_days_monthly": 3, "reminder_days_weekly": 1})
+
+	def run_job(self):
+		with patch.object(frappe.db, "rollback"):
+			return recurring.send_charge_reminders()
+
+	def test_reminds_on_the_configured_day_before_each_cycle(self):
+		today = getdate()
+		cases = (
+			("Monthly", 3, True),
+			("Monthly", 4, False),
+			("Annual", 3, True),
+			("Weekly", 1, True),
+			("Weekly", 2, False),
+			("Monthly", 0, False),  # charged today: the reminder went out before
+		)
+		for frequency, days_before, reminded in cases:
+			with self.subTest(frequency=frequency, days_before=days_before):
+				subscription = self.due_subscription(add_days(today, days_before), frequency=frequency)
+
+				summary = self.run_job()
+
+				self.assertEqual(subscription.name in summary["sent"], reminded)
+				expected = add_days(today, days_before) if reminded else None
+				self.assertEqual(
+					self.subscription(subscription).reminder_sent_for, getdate(expected) if expected else None
+				)
+
+	def test_each_charge_gets_one_reminder(self):
+		subscription = self.due_subscription(add_days(getdate(), 2))
+
+		self.run_job()
+		second = self.run_job()
+
+		self.assertNotIn(subscription.name, second["sent"])
+		emails = [
+			call
+			for call in self.sendmail.call_args_list
+			if call.kwargs["reference_name"] == subscription.name
+		]
+		self.assertEqual(len(emails), 1)
+
+	def test_the_next_cycle_gets_its_own_reminder(self):
+		subscription = self.due_subscription(add_days(getdate(), 2))
+		subscription.db_set("reminder_sent_for", add_days(getdate(), -28))
+
+		summary = self.run_job()
+
+		self.assertIn(subscription.name, summary["sent"])
+
+	def test_only_active_subscriptions_are_reminded(self):
+		for status in ("Pending Setup", "Cancelled", "Failed"):
+			with self.subTest(status=status):
+				subscription = self.due_subscription(add_days(getdate(), 1), status=status)
+
+				self.assertNotIn(subscription.name, self.run_job()["sent"])
+
+	def test_reminder_names_the_amount_date_and_manage_link(self):
+		charge_date = add_days(getdate(), 3)
+		subscription = self.due_subscription(charge_date, language="en")
+
+		self.run_job()
+
+		sms = self.send_sms.call_args.kwargs["msg"]
+		self.assertIn("50.00", sms)
+		self.assertIn(getdate(charge_date).strftime("%d/%m/%Y"), sms)
+		self.assertIn(f"/recurring/{subscription.manage_token}", sms)
+
+	def test_zero_days_turns_reminders_off(self):
+		frappe.db.set_single_value("Dibsy Settings", {"reminder_days_monthly": 0, "reminder_days_weekly": 0})
+		subscription = self.due_subscription(add_days(getdate(), 1))
+
+		self.assertNotIn(subscription.name, self.run_job()["sent"])

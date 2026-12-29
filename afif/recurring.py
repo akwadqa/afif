@@ -7,7 +7,7 @@ only when we ask, so this module decides when each subscription is charged.
 """
 
 import frappe
-from frappe.utils import getdate
+from frappe.utils import add_days, getdate
 
 from afif import dibsy
 from afif.afif.doctype.donation_project.donation_project import (
@@ -22,6 +22,7 @@ PROJECT_CLOSED = "Project closed"
 def run_daily_jobs():
 	"""Called by the 09:00 cron. Charging calls Dibsy once per subscription, so it runs on the long queue."""
 	frappe.enqueue("afif.recurring.charge_due_subscriptions", queue="long", timeout=3600)
+	frappe.enqueue("afif.recurring.send_charge_reminders", queue="long", timeout=3600)
 
 
 def charge_due_subscriptions(limit=500):
@@ -79,9 +80,68 @@ def _has_charge(name, filters):
 	return bool(frappe.db.exists("Donation", {"recurring_donation": name, **filters}))
 
 
+def send_charge_reminders():
+	"""
+	Remind donors of their next charge, a few days before it (Dibsy Settings). reminder_sent_for holds
+	the charge date the reminder was sent for, so each charge gets one reminder, even if the job runs
+	twice or a day was missed.
+	"""
+	today = getdate()
+	settings = frappe.get_single("Dibsy Settings")
+	longest = max(settings.get_reminder_days("Weekly"), settings.get_reminder_days("Monthly"))
+	if not longest:
+		return {"sent": [], "errors": []}
+
+	subscriptions = frappe.get_all(
+		"Recurring Donation",
+		filters={
+			"status": "Active",
+			"next_charge_date": ("between", [add_days(today, 1), add_days(today, longest)]),
+		},
+		fields=["name", "frequency", "next_charge_date", "reminder_sent_for"],
+	)
+	summary = {"sent": [], "errors": []}
+	for row in subscriptions:
+		charge_date = getdate(row.next_charge_date)
+		if row.reminder_sent_for and getdate(row.reminder_sent_for) == charge_date:
+			continue
+		if (charge_date - today).days > settings.get_reminder_days(row.frequency):
+			continue
+		try:
+			subscription = frappe.get_doc("Recurring Donation", row.name)
+			notify(subscription, "reminder", date=charge_date)
+			subscription.db_set("reminder_sent_for", charge_date)
+			frappe.db.commit()
+		except Exception:  # noqa: BLE001 - one bad subscription must not stop the rest of the batch
+			frappe.db.rollback()
+			frappe.log_error(
+				title=f"Recurring reminder failed for {row.name}", message=frappe.get_traceback()
+			)
+			summary["errors"].append(row.name)
+			continue
+		summary["sent"].append(row.name)
+	return summary
+
+
 # Draft wording, to be approved by the client before go-live. Kept here rather than in translation
 # files because these messages are sent outside any request, in the language stored on the subscription.
 MESSAGES = {
+	"reminder": {
+		"en": {
+			"subject": "Your {frequency} donation will be charged on {date}",
+			"body": "Dear {name}, this is a reminder that your {frequency} donation of {amount} for "
+			"{project} will be charged to your card on {date}.",
+			"sms": "{organization}: your {frequency} donation of {amount} for {project} will be charged on "
+			"{date}. Manage it: {manage_url}",
+		},
+		"ar": {
+			"subject": "سيُخصم تبرعك {frequency} بتاريخ {date}",
+			"body": "عزيزي {name}، نذكّرك بأنه سيُخصم تبرعك {frequency} بمبلغ {amount} لمشروع {project} من "
+			"بطاقتك بتاريخ {date}.",
+			"sms": "{organization}: سيُخصم تبرعك {frequency} بمبلغ {amount} لمشروع {project} بتاريخ {date}. "
+			"للإدارة: {manage_url}",
+		},
+	},
 	"receipt": {
 		"en": {
 			"subject": "Thank you for your {frequency} donation",
@@ -216,6 +276,7 @@ def _render(subscription, kind, date=None, reference=None, next_date=None):
 		"amount": f"{frappe.utils.flt(subscription.amount):,.2f} {subscription.currency or ''}".strip(),
 		"date": _format_date(date),
 		"next_date": _format_date(next_date),
+		"manage_url": manage_url(subscription),
 	}
 	texts = MESSAGES[kind][lang]
 
