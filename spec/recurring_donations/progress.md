@@ -7,7 +7,7 @@
 | 2. Scheduling, cycles and reminders | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `2b294fc`, `279174e`, `3cc2600`, `fd6e084`, `463a796`, `b0ce15d`, `6b05361`, `96caa9b`, `a57d249` |
 | 3. Failed payments, retries and card expiry | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `3c35ba9`, `5cdc69f`, `10f1b4b`, `0ed8a09`, `ae7bdfa`, `ee47ecb` |
 | 4. Cancellation and self-service | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `a6770f1`, `24def9e`, `a74c3bc`, `e23a614`, `807cc7a`, `73c95f1`, `610aabc`, `9539907`, `a7adfa2`, `1efb30c` |
-| 5. Card entry on Dibsy's page only | todo: waiting for the check on the Dibsy test account and for approval | |
+| 5. Card entry on Dibsy's page only | on hold: the check showed Dibsy's page doesn't save the card, so the Dibsy.JS fields stay for now | |
 | Review fixes (PR #18) | in progress: code done, waiting for bench tests | `9d4785f`, `1632bd7`, `bff4059`, `a43b8cc`, `86fb416`, `e2a04dd`, `991650f`, `92edc1d`, `767e952`, `7d6e609`, `afbea87`, `b1950d1`, `b1c7363`, `ec4fd6f`, `c081b68`, `df57bd4`, `6074cd9`, `fc832f5`, `3bfbf13`, `b0f8ba2`, `8e5ce5a`, `895725b`, `0e9c701`, `e844b99` |
 
 ## Deviations
@@ -95,7 +95,7 @@
 
 ## Open issues
 
-- **Blocks go-live:** the recurring signup still shows card fields in our dialog. Phase 5 removes them. First to find out: does Dibsy's own page save the card for later charges? Until then, the card fields sit in a "Secure payment by Dibsy" box that says Afif never sees or stores the card.
+- **Card entry, kept on 2026-12-29:** the recurring signup shows card fields in our dialog. Dibsy's own page doesn't save the card for later charges (checked on 2026-12-29, see phase 5), so they stay for now. Still to ask Dibsy whether a hosted option exists or is planned. Meanwhile, the card fields sit in a "Secure payment by Dibsy" box that says Afif never sees or stores the card.
 - To approve: the `commit()` calls around Dibsy requests. Without the one before a charge, a timeout would roll back the Donation and the next run would charge again.
 - The Dibsy test environment (on-demand enabled, keys) is needed to close each phase.
 - Email and SMS sending channels on the dev and production sites: to be checked at the end of all phases.

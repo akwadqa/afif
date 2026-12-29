@@ -1,6 +1,6 @@
 # Phase 5: Card entry on Dibsy's page only
 
-Status: **waiting for the check below and for approval.** No code written.
+Status: **on hold.** The check below ruled out option A. The dialog keeps the Dibsy.JS card fields, framed as Dibsy's, until Dibsy offers a way to save a card on its own page. No code written.
 
 ## Goal
 
@@ -25,6 +25,12 @@ Calling the Vault API from our server is not an option: card numbers would pass 
 5. If a token is listed, charge it on demand (`sequenceType: recurring`, `customerId`, `cardToken`).
 
 The answer from Dibsy Customer Success is needed too, so that we don't depend on undocumented behavior.
+
+**Result (2026-12-29, Dibsy test environment):**
+
+- A `recurring` payment without `cardToken` is refused: `422 Card token is required` (`fieldName: cardToken`).
+- A `oneoff` card payment with a `customerId` (`ct_Xv9if2Gel7P8vMhj96`, payment `pt_hvSJeXe2NcpvLK7wUi`) was paid on Dibsy's page and `succeeded`. The customer then had no card tokens (`count: 0`).
+- So Dibsy's page doesn't save the card, and option A isn't possible. Still to ask Dibsy: do they offer or plan a hosted way to save a card for recurring charges?
 
 ## Option A: Dibsy's page saves the card
 
