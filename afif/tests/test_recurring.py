@@ -503,3 +503,168 @@ class TestRetryTokenVoids(SchedulerTestCase):
 		summary, _delete = self.run_job()
 
 		self.assertNotIn(cancelled.name, summary["voided"] + summary["errors"])
+
+
+class TestManageEndpoints(SchedulerTestCase):
+	def call(self, method, **kwargs):
+		from afif import donation_api
+
+		frappe.local.response = frappe._dict()
+		getattr(donation_api, method)(**kwargs)
+		return frappe.local.response
+
+	def test_get_shows_the_subscription_and_leaks_nothing(self):
+		subscription = self.due_subscription(card_last4="4242", card_scheme="VISA", consent_ip="10.1.2.3")
+
+		response = self.call("get_recurring", manage_token=subscription.manage_token, lang="en")
+
+		self.assertEqual(response.http_status_code, 200)
+		view = response.data
+		self.assertEqual((view["status"], view["frequency"], view["amount"]), ("Active", "Monthly", 50))
+		self.assertEqual(view["card"], "VISA •••• 4242")
+		self.assertEqual(view["next_charge_date"], str(getdate()))
+		self.assertTrue(view["can_cancel"])
+		self.assertFalse(view["can_pay"])
+		dumped = frappe.as_json(response)
+		for secret in (
+			"tk_test_token",
+			"ct_test_customer",
+			subscription.manage_token,
+			"donor@example.com",
+			"55512345",
+			"10.1.2.3",
+		):
+			self.assertNotIn(secret, dumped)
+
+	def test_unknown_tokens_all_get_the_same_404(self):
+		responses = [
+			self.call("get_recurring", manage_token=token)
+			for token in (None, "", "short", "x" * 32, "x" * 33)
+		]
+
+		for response in responses:
+			self.assertEqual(response.http_status_code, 404)
+			self.assertIsNone(response.data)
+			self.assertEqual(response.message, responses[0].message)
+
+	def test_donor_cancels_once_with_an_optional_reason(self):
+		subscription = self.due_subscription()
+
+		with patch.object(dibsy, "_delete", return_value=deleted()) as delete:
+			first = self.call(
+				"cancel_recurring", manage_token=subscription.manage_token, reason="Moving abroad"
+			)
+			second = self.call("cancel_recurring", manage_token=subscription.manage_token)
+
+		self.assertEqual((first.http_status_code, first.data["status"]), (200, "Cancelled"))
+		self.assertFalse(first.data["can_cancel"])
+		self.assertEqual(second.data["status"], "Cancelled")
+		delete.assert_called_once()
+		self.assertEqual(self.subscription(subscription).cancel_reason, "Cancelled by donor: Moving abroad")
+		self.assertIn("cancelled", self.sendmail.call_args.kwargs["subject"])
+
+	def test_cancel_with_an_unknown_token_changes_nothing(self):
+		with patch.object(dibsy, "_delete") as delete:
+			response = self.call("cancel_recurring", manage_token="x" * 32)
+
+		self.assertEqual(response.http_status_code, 404)
+		delete.assert_not_called()
+
+
+class TestPayFromManagePage(SchedulerTestCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.set_single_value("Dibsy Settings", {"max_failed_attempts": 10, "retry_after_days": "1,3"})
+
+	def pay(self, subscription, response):
+		from afif import donation_api
+
+		mock = {"side_effect": response} if isinstance(response, Exception) else {"return_value": response}
+		frappe.local.response = frappe._dict()
+		with (
+			patch.object(dibsy, "_post", **mock) as post,
+			patch.object(dibsy, "_delete", return_value=deleted()),
+		):
+			donation_api.pay_recurring(manage_token=subscription.manage_token, lang="en")
+		return frappe.local.response, post
+
+	def retrying(self):
+		subscription = self.due_subscription(add_days(getdate(), 1), failed_attempts=1)
+		# Test data is rolled back but the cache isn't, and names repeat between runs
+		frappe.cache.delete_value(recurring.pay_attempts_key(subscription))
+		return subscription
+
+	def step_up(self):
+		return {
+			"id": f"pt_{frappe.generate_hash(length=10)}",
+			"status": "open",
+			"_links": {"checkout": {"href": "https://pay.test/3ds"}},
+		}
+
+	def test_a_retrying_subscription_can_be_paid_and_goes_to_3ds(self):
+		subscription = self.retrying()
+
+		response, post = self.pay(subscription, self.step_up())
+
+		self.assertEqual(response.http_status_code, 200)
+		self.assertEqual(response.data, {"payment_url": "https://pay.test/3ds"})
+		self.assertEqual(post.call_args.args[1]["sequenceType"], "recurring")
+		# The donor is on the page, so no step-up message is sent
+		self.sendmail.assert_not_called()
+
+	def test_a_direct_capture_goes_to_the_success_page(self):
+		subscription = self.retrying()
+
+		response, _post = self.pay(subscription, {"id": "pt_paid", "status": "succeeded"})
+
+		self.assertIn("/donation/success?ref=", response.data["payment_url"])
+		subscription = self.subscription(subscription)
+		self.assertEqual(subscription.failed_attempts, 0)
+
+	def test_nothing_to_pay_without_a_retry_or_with_a_charge_in_progress(self):
+		not_retrying = self.due_subscription(add_days(getdate(), 5))
+		in_progress = self.retrying()
+		self.pay(in_progress, self.step_up())
+
+		for subscription in (not_retrying, in_progress):
+			with self.subTest(subscription=subscription.name):
+				response, post = self.pay(subscription, self.step_up())
+
+				self.assertEqual(response.http_status_code, 409)
+				self.assertIsNotNone(response.data)
+				post.assert_not_called()
+
+	def test_a_few_donor_attempts_a_day(self):
+		subscription = self.retrying()
+		declined = {"id": "pt_x", "status": "failed", "details": {"failureReason": "insufficient_funds"}}
+
+		codes = []
+		for _attempt in range(4):
+			declined["id"] = f"pt_{frappe.generate_hash(length=10)}"
+			response, _post = self.pay(subscription, dict(declined))
+			codes.append((response.http_status_code, response.message))
+
+		self.assertEqual([code for code, _message in codes], [402, 402, 402, 409])
+		self.assertIn("Too many payment attempts", codes[3][1])
+		self.assertEqual(len(self.charges(subscription)), 3)
+
+	def test_a_refused_request_is_a_402(self):
+		from afif.tests.test_dibsy import http_error
+
+		subscription = self.retrying()
+
+		response, _post = self.pay(
+			subscription, http_error(422, {"status": 422, "title": "Invalid card token"})
+		)
+
+		self.assertEqual(response.http_status_code, 402)
+		self.assertEqual(response.data["status"], "Active")
+
+	def test_a_closed_project_stops_the_subscription(self):
+		subscription = self.retrying()
+		credit_donation(self.project.name, 10000)
+
+		response, post = self.pay(subscription, self.step_up())
+
+		self.assertEqual((response.http_status_code, response.data["status"]), (409, "Cancelled"))
+		post.assert_not_called()

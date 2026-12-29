@@ -5,9 +5,10 @@ import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
 
-from afif import dibsy
+from afif import dibsy, recurring
 from afif.afif.doctype.donation_project.donation_project import get_open_project
 from afif.afif.doctype.recurring_donation.recurring_donation import RECURRING_FREQUENCIES
+from afif.api.response import gen_response
 from afif.donation_order import get_program_positions, get_project_positions, sort_by_position
 
 
@@ -349,3 +350,61 @@ def get_status(reference_id):
 		frappe.throw(_("Donation not found"), frappe.DoesNotExistError)
 
 	return donation
+
+
+def _subscription_by_token(manage_token):
+	"""The subscription of a manage link, or None. Every miss looks the same, so tokens can't be probed."""
+	manage_token = (manage_token or "").strip()
+	if len(manage_token) != 32:
+		return None
+	name = frappe.db.get_value("Recurring Donation", {"manage_token": manage_token}, "name")
+	return frappe.get_doc("Recurring Donation", name) if name else None
+
+
+def _not_found():
+	gen_response(404, _("Recurring donation not found"))
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+@rate_limit(limit=30, seconds=60 * 60)
+def get_recurring(manage_token, lang=None):
+	subscription = _subscription_by_token(manage_token)
+	if not subscription:
+		return _not_found()
+	gen_response(200, "OK", recurring.manage_view(subscription, _normalize_lang(lang)))
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60 * 60)
+def cancel_recurring(manage_token, reason=None, lang=None):
+	"""Cancel from the donor's manage page. Cancelling an ended subscription changes nothing."""
+	subscription = _subscription_by_token(manage_token)
+	if not subscription:
+		return _not_found()
+	reason = (reason or "").strip()[:500]
+	cancel_reason = _("Cancelled by donor: {0}").format(reason) if reason else _("Cancelled by donor")
+	subscription.cancel_subscription(cancel_reason)
+	gen_response(200, "OK", recurring.manage_view(subscription, _normalize_lang(lang)))
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=5, seconds=60 * 60)
+def pay_recurring(manage_token, lang=None):
+	"""Complete a payment that needs the donor (an expired step-up), from their manage page."""
+	subscription = _subscription_by_token(manage_token)
+	if not subscription:
+		return _not_found()
+	lang = _normalize_lang(lang)
+	try:
+		payment_url = recurring.pay_now(subscription)
+	except (recurring.PayRefused, dibsy.RecurringChargeError) as exc:
+		# 402: the card was refused; 409: nothing can be charged now. The page shows the fresh state.
+		frappe.clear_messages()
+		status_code = 402 if isinstance(exc, dibsy.RecurringChargeError) else 409
+		subscription.reload()
+		return gen_response(status_code, str(exc), recurring.manage_view(subscription, lang))
+	except frappe.ValidationError as exc:
+		# Dibsy unreachable: the charge may exist, so the page asks the donor to come back later
+		frappe.clear_messages()
+		return gen_response(503, str(exc))
+	gen_response(200, "OK", {"payment_url": payment_url})

@@ -7,6 +7,7 @@ only when we ask, so this module decides when each subscription is charged.
 """
 
 import frappe
+from frappe import _
 from frappe.utils import add_days, getdate
 
 from afif import dibsy
@@ -87,6 +88,93 @@ def after_charge(subscription, charge):
 
 def _has_charge(name, filters):
 	return bool(frappe.db.exists("Donation", {"recurring_donation": name, **filters}))
+
+
+# Donor-started payments from the manage page, on top of the scheduler's own attempt
+DONOR_ATTEMPTS_PER_DAY = 3
+
+
+class PayRefused(frappe.ValidationError):
+	"""Nothing can be charged from the manage page right now; the message says why."""
+
+
+def can_pay(subscription):
+	"""A retry is waiting (e.g. after an expired step-up) and no charge is waiting for its result."""
+	return (
+		subscription.status == "Active"
+		and frappe.utils.cint(subscription.failed_attempts) > 0
+		and not _has_charge(subscription.name, {"payment_status": "Pending"})
+	)
+
+
+def manage_view(subscription, lang):
+	"""What the donor's manage page shows. Never the token, the customer, contact details or consent IP."""
+	title, title_ar = frappe.db.get_value(
+		"Donation Project", subscription.donation_project, ["title", "title_ar"]
+	) or (subscription.donation_project, None)
+	active = subscription.status == "Active"
+	card = (
+		f"{subscription.card_scheme or ''} •••• {subscription.card_last4}".strip()
+		if subscription.card_last4
+		else None
+	)
+	return {
+		"status": subscription.status,
+		"project": (title_ar if lang == "ar" else None) or title,
+		"amount": frappe.utils.flt(subscription.amount),
+		"currency": subscription.currency,
+		"frequency": subscription.frequency,
+		"start_date": _iso(subscription.start_date),
+		"last_charge_date": _iso(subscription.last_charge_date),
+		"next_charge_date": _iso(subscription.next_charge_date) if active else None,
+		"card": card,
+		"retrying": active and frappe.utils.cint(subscription.failed_attempts) > 0,
+		"can_pay": can_pay(subscription),
+		"can_cancel": subscription.status in ("Pending Setup", "Active"),
+		"cancelled_at": _iso(subscription.cancelled_at),
+	}
+
+
+def pay_now(subscription):
+	"""
+	Charge a retry while the donor is on the manage page, so a step-up can be completed at once.
+	The donor is there, so the scheduler's one attempt a day doesn't apply, but a few a day do.
+	Returns the URL to send the donor to: the 3-D Secure checkout, or the success page.
+	"""
+	if not can_pay(subscription):
+		if _has_charge(subscription.name, {"payment_status": "Pending"}):
+			raise PayRefused(_("A payment is already in progress. Please try again in 15 minutes."))
+		raise PayRefused(_("There is nothing to pay right now."))
+
+	key = pay_attempts_key(subscription)
+	attempts = frappe.utils.cint(frappe.cache.get_value(key))
+	if attempts >= DONOR_ATTEMPTS_PER_DAY:
+		raise PayRefused(_("Too many payment attempts today. Please try again tomorrow."))
+	frappe.cache.set_value(key, attempts + 1, expires_in_sec=24 * 60 * 60)
+
+	try:
+		get_open_project(subscription.donation_project, subscription.amount)
+	except (ProjectClosedError, AmountExceedsRemainingError):
+		subscription.stop(PROJECT_CLOSED)
+		notify(subscription, "stopped")
+		raise PayRefused(
+			_("This project is no longer accepting donations, so your donation has stopped.")
+		) from None
+
+	charge = dibsy.charge_recurring(subscription)
+	if charge["status"] == "failed":
+		raise dibsy.RecurringChargeError(
+			_("The card could not be charged. Please try again with another card.")
+		)
+	return charge["checkout_url"] or charge["redirect_url"]
+
+
+def pay_attempts_key(subscription):
+	return f"afif:recurring_pay:{subscription.name}:{getdate()}"
+
+
+def _iso(value):
+	return str(getdate(value)) if value else None
 
 
 def send_charge_reminders():
