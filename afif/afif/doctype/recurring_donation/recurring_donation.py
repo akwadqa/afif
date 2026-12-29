@@ -144,7 +144,8 @@ class RecurringDonation(Document):
 			voided = dibsy.void_card_token(self)
 		except Exception:
 			frappe.log_error(
-				title=f"Dibsy card token void failed for {self.name}", message=frappe.get_traceback()
+				title=f"Dibsy card token void failed for {self.name}",
+				message=dibsy.without_card_token(frappe.get_traceback()),
 			)
 			return False
 		if voided:
@@ -253,7 +254,10 @@ class RecurringDonation(Document):
 			tokens = dibsy.list_card_tokens(self.dibsy_customer_id)
 			token = next((t for t in tokens if t.get("id") == card_token), None)
 			if not token:
-				frappe.log_error(title=f"Dibsy card token not listed for {self.name}", message=str(tokens))
+				frappe.log_error(
+					title=f"Dibsy card token not listed for {self.name}",
+					message=f"{len(tokens)} other card(s) listed for {self.dibsy_customer_id}",
+				)
 				return
 			self.card_scheme = token.get("cardScheme")
 			self.card_last4 = token.get("cardLast4")

@@ -595,6 +595,60 @@ class TestVoidCardToken(DibsyTestCase):
 		delete.assert_not_called()
 
 
+class TestCardTokensInLogs(DibsyTestCase):
+	"""A card token can charge the donor's card, so the Error Log must not hold any."""
+
+	def setUp(self):
+		super().setUp()
+		self.enable_dibsy()
+		log = patch.object(frappe, "log_error")
+		self.log_error = log.start()
+		self.addCleanup(log.stop)
+
+	def assert_logged_without_token(self):
+		self.log_error.assert_called()
+		self.assertNotIn("tk_", str(self.log_error.call_args_list))
+
+	def test_a_failed_void(self):
+		subscription = self.make_subscription(status="Active")
+		response = http_response(500)
+		response.url = "https://dibsy.test/v2/customers/ct_test_customer/card-tokens/tk_test_token"
+
+		with patch.object(dibsy, "_delete", return_value=response):
+			self.assertFalse(subscription.void_card_token())
+
+		self.assert_logged_without_token()
+
+	def test_a_card_that_is_not_listed(self):
+		subscription = self.make_subscription(status="Active")
+
+		with patch.object(dibsy, "list_card_tokens", return_value=[{"id": "tk_other"}]):
+			subscription.update_card_details()
+
+		self.assert_logged_without_token()
+
+	def test_an_answer_that_echoes_the_token(self):
+		donation = self.make_donation()
+		payment = dibsy_payment(donation.gateway_transaction_id, "something new", cardToken="tk_test_token")
+
+		dibsy._apply_status(donation.name, payment)
+
+		self.assert_logged_without_token()
+
+	def test_a_failed_charge(self):
+		subscription = self.make_subscription(status="Active")
+
+		with (
+			patch.object(requests, "post", return_value=http_response(500)) as post,
+			self.assertRaises(frappe.ValidationError),
+		):
+			dibsy.charge_recurring(subscription)
+
+		self.assertEqual(post.call_args.kwargs["json"]["cardToken"], "tk_test_token")
+		self.assertTrue(post.call_args.kwargs["timeout"])
+		self.assert_logged_without_token()
+
+
 class TestLinkPayment(DibsyTestCase):
 	def link(self, donation, payment_id, answer):
 		mock = {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": answer}

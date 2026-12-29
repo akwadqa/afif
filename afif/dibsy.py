@@ -48,18 +48,33 @@ STATUS_MAP = {
 PAYMENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,140}")
 
 
+# A card token can charge the donor's card, and it is in the URL of a void and may be in a payment
+CARD_TOKEN_IN_LOG = re.compile(r"""(card-tokens/|["']cardToken["']:\s*["'])[^\s"'/?]+""")
+
+
+def without_card_token(text):
+	"""Text for the Error Log, with any card token masked."""
+	return CARD_TOKEN_IN_LOG.sub(r"\1***", text)
+
+
+def _log_text(answer):
+	return without_card_token(json.dumps(answer, indent=2, default=str))
+
+
 def _settings():
 	return frappe.get_single("Dibsy Settings")
 
 
 def _post(path, payload):
+	"""
+	Not make_request, which logs a failed request with its variables: the payload has the card token.
+	"""
 	settings = _settings()
-	return make_request(
-		method="POST",
-		url=f"{settings.get_base_url()}{path}",
-		headers=settings.get_headers(),
-		json=payload,
+	response = requests.post(
+		f"{settings.get_base_url()}{path}", headers=settings.get_headers(), json=payload, timeout=30
 	)
+	response.raise_for_status()
+	return response.json()
 
 
 def _get(path):
@@ -163,7 +178,7 @@ def create_payment(donation):
 
 	if not payment_id or not checkout_url:
 		frappe.log_error(
-			message=json.dumps(res, indent=2, default=str),
+			message=_log_text(res),
 			title="Dibsy create payment: missing id/checkout",
 		)
 		frappe.throw(_("Dibsy did not return a valid checkout link."))
@@ -222,7 +237,7 @@ def create_customer(subscription):
 	if not customer_id:
 		frappe.log_error(
 			title=f"Dibsy create customer: missing id for {subscription.name}",
-			message=json.dumps(res, indent=2, default=str),
+			message=_log_text(res),
 		)
 		frappe.throw(_("Unable to start payment with Dibsy. Please try again shortly."))
 
@@ -363,7 +378,7 @@ def charge_recurring(subscription, still_due=None):
 	if not payment_id:
 		frappe.log_error(
 			title=f"Dibsy recurring charge: missing id for {donation.name}",
-			message=json.dumps(res, indent=2, default=str),
+			message=_log_text(res),
 		)
 		frappe.throw(_("Dibsy did not return a valid payment."))
 
@@ -477,7 +492,7 @@ def _apply_status(donation_name, payment):
 	if not _belongs_to(payment, donation):
 		frappe.log_error(
 			title=f"Dibsy payment does not belong to {donation.name}",
-			message=json.dumps(payment, indent=2, default=str),
+			message=_log_text(payment),
 		)
 		return donation
 
@@ -486,7 +501,7 @@ def _apply_status(donation_name, payment):
 	if not mapped:
 		frappe.log_error(
 			title=f"Dibsy status '{dibsy_status}' not applied to {donation.name}",
-			message=json.dumps(payment, indent=2, default=str),
+			message=_log_text(payment),
 		)
 		return donation
 
