@@ -80,6 +80,14 @@ const routes = [
   },
 
   {
+    // The donor's link from reminders and receipts; no layout, so no analytics sees the token
+    path: '/recurring/:token',
+    name: 'RecurringDonation',
+    component: () => import('@/pages/RecurringDonation.vue'),
+    meta: { public: true },
+  },
+
+  {
     path: '/',
     component: () => import('@/layouts/DashboardLayout.vue'),
     meta: { requiresAuth: true },

@@ -17,6 +17,8 @@
   "currency",
   "donation_frequency",
   "payment_status",
+  "recurring_donation",
+  "sequence_type",
   "donor_section",
   "is_anonymous",
   "donor_name",
@@ -29,6 +31,7 @@
   "column_break_payment",
   "payment_method",
   "paid_at",
+  "failure_code",
   "failure_reason"
  ],
  "fields": [
@@ -94,7 +97,8 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Donation Frequency",
-   "options": "One-Time\nDaily\nMonthly\nAnnual"
+   "no_copy": 1,
+   "options": "One-Time\nWeekly\nMonthly\nAnnual\nDaily"
   },
   {
    "default": "Pending",
@@ -103,10 +107,30 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Payment Status",
+   "no_copy": 1,
    "options": "Pending\nPaid\nFailed",
    "read_only": 1,
    "reqd": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "recurring_donation",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Recurring Donation",
+   "no_copy": 1,
+   "options": "Recurring Donation",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "default": "oneoff",
+   "fieldname": "sequence_type",
+   "fieldtype": "Select",
+   "label": "Sequence Type",
+   "no_copy": 1,
+   "options": "oneoff\nrecurring",
+   "read_only": 1
   },
   {
    "fieldname": "donor_section",
@@ -142,8 +166,8 @@
    "fieldname": "donor_email",
    "fieldtype": "Data",
    "label": "Donor Email",
-   "options": "Email",
-   "mandatory_depends_on": "eval:!doc.is_anonymous"
+   "mandatory_depends_on": "eval:!doc.is_anonymous",
+   "options": "Email"
   },
   {
    "collapsible": 1,
@@ -155,12 +179,14 @@
    "fieldname": "gateway_session_id",
    "fieldtype": "Data",
    "label": "Gateway Session ID",
+   "no_copy": 1,
    "read_only": 1
   },
   {
    "fieldname": "gateway_transaction_id",
    "fieldtype": "Data",
    "label": "Gateway Transaction ID",
+   "no_copy": 1,
    "read_only": 1
   },
   {
@@ -171,25 +197,36 @@
    "fieldname": "payment_method",
    "fieldtype": "Data",
    "label": "Payment Method",
+   "no_copy": 1,
    "read_only": 1
   },
   {
    "fieldname": "paid_at",
    "fieldtype": "Datetime",
    "label": "Paid At",
+   "no_copy": 1,
    "read_only": 1,
    "search_index": 1
+  },
+  {
+   "description": "Dibsy failure reason code, e.g. insufficient_funds. api_error when Dibsy refused the request.",
+   "fieldname": "failure_code",
+   "fieldtype": "Data",
+   "label": "Failure Code",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "failure_reason",
    "fieldtype": "Small Text",
    "label": "Failure Reason",
+   "no_copy": 1,
    "read_only": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-15 12:00:00.000000",
+ "modified": "2026-12-29 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Donation",

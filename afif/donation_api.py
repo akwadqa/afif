@@ -5,12 +5,10 @@ import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
 
-from afif import dibsy
-from afif.afif.doctype.donation_project.donation_project import (
-	STATUS_CLOSED,
-	AmountExceedsRemainingError,
-	ProjectClosedError,
-)
+from afif import dibsy, recurring
+from afif.afif.doctype.donation_project.donation_project import get_open_project
+from afif.afif.doctype.recurring_donation.recurring_donation import RECURRING_FREQUENCIES
+from afif.api.response import gen_response
 from afif.donation_order import get_program_positions, get_project_positions, sort_by_position
 
 
@@ -211,36 +209,35 @@ def get_project_detail(project_name=None, lang=None, slug=None):
 @frappe.whitelist(allow_guest=True)
 @rate_limit(limit=10, seconds=60 * 60)
 def create_donation(
-	donation_project, amount, donor_name=None, donor_mobile=None, donor_email=None, is_anonymous=0
+	donation_project,
+	amount,
+	donor_name=None,
+	donor_mobile=None,
+	donor_email=None,
+	is_anonymous=0,
+	frequency=None,
+	card_token=None,
+	consent=0,
+	consent_text=None,
+	lang=None,
 ):
-	project = frappe.db.get_value(
-		"Donation Project",
-		{"name": donation_project, "published": 1},
-		["name", "status", "required_amount", "donated_amount"],
-		as_dict=True,
-	)
-	if not project:
-		frappe.throw(_("Donation Project not found"), frappe.DoesNotExistError)
-	if project.status == STATUS_CLOSED:
-		frappe.throw(
-			_("This project has reached its required amount and is no longer accepting donations"),
-			ProjectClosedError,
-		)
-
 	amount = frappe.utils.flt(amount)
-	if amount <= 0:
-		frappe.throw(_("Amount must be greater than 0"))
+	project = get_open_project(donation_project, amount)
 
-	remaining = frappe.utils.flt(
-		frappe.utils.flt(project.required_amount) - frappe.utils.flt(project.donated_amount), 2
-	)
-	if frappe.utils.flt(project.required_amount) > 0 and amount > remaining:
-		# Returned alongside the error so the frontend can show the limit in the donor's language,
-		# even for projects that hide their funding figures
-		frappe.local.response["message"] = {"remaining_amount": remaining}
-		frappe.throw(
-			_("The amount is greater than the {0} still needed for this project").format(remaining),
-			AmountExceedsRemainingError,
+	frequency = frequency or "One-Time"
+	if frequency != "One-Time":
+		return _create_recurring_donation(
+			project,
+			amount,
+			frequency,
+			donor_name=donor_name,
+			donor_mobile=donor_mobile,
+			donor_email=donor_email,
+			is_anonymous=is_anonymous,
+			card_token=card_token,
+			consent=consent,
+			consent_text=consent_text,
+			lang=lang,
 		)
 
 	donation = frappe.get_doc({
@@ -266,6 +263,80 @@ def create_donation(
 	}
 
 
+def _create_recurring_donation(
+	project, amount, frequency, *, card_token, consent, consent_text, lang=None, **donor
+):
+	"""
+	Create the subscription and its Dibsy customer, then make the first charge in the same request,
+	because a new card token is only valid for 15 minutes. The donor completes 3-D Secure on the
+	returned URL; the subscription only becomes Active once that charge succeeds.
+	"""
+	if frequency not in RECURRING_FREQUENCIES:
+		frappe.throw(_("Unsupported donation frequency"))
+	if not frappe.get_single("Dibsy Settings").is_recurring_enabled():
+		frappe.throw(_("Recurring donations are not available right now."))
+	# Dibsy requires a name and an email for the customer that owns the card token
+	if not (donor["donor_name"] or "").strip() or not (donor["donor_email"] or "").strip():
+		frappe.throw(_("Please enter your name and email for a recurring donation."), frappe.MandatoryError)
+	card_token = (card_token or "").strip()
+	if not card_token:
+		frappe.throw(_("Please enter your card details."), frappe.MandatoryError)
+	consent_text = (consent_text or "").strip()
+	if not frappe.utils.cint(consent) or not consent_text:
+		frappe.throw(_("Please agree to the recurring charges to continue."), frappe.MandatoryError)
+
+	subscription = frappe.get_doc(
+		{
+			"doctype": "Recurring Donation",
+			"donation_project": project.name,
+			"amount": amount,
+			"frequency": frequency,
+			"is_anonymous": frappe.utils.cint(donor["is_anonymous"]),
+			"donor_name": donor["donor_name"],
+			"donor_mobile": donor["donor_mobile"],
+			"donor_email": donor["donor_email"],
+			"card_token": card_token,
+			"consent_at": frappe.utils.now_datetime(),
+			"consent_ip": getattr(frappe.local, "request_ip", None),
+			"consent_text": consent_text[:2000],
+			# Reminders and receipts are sent later, outside any request, in the language of the signup
+			"language": _normalize_lang(lang),
+		}
+	).insert(ignore_permissions=True)
+	frappe.db.commit()
+
+	dibsy.create_customer(subscription)
+	frappe.db.commit()
+
+	charge = dibsy.charge_recurring(subscription)
+	if charge["status"] == "open":
+		payment_url = charge["checkout_url"]
+	elif charge["status"] == "failed":
+		frappe.throw(
+			_("The card could not be charged. Please try again with another card."),
+			dibsy.RecurringChargeError,
+		)
+	else:
+		# Charged without 3-D Secure: the success page shows the result
+		payment_url = charge["redirect_url"]
+
+	return {
+		"reference_id": charge["reference_id"],
+		"amount": amount,
+		"currency": subscription.currency,
+		"payment_url": payment_url,
+	}
+
+
+@frappe.whitelist(allow_guest=True)
+def get_recurring_config():
+	"""Whether the donation form offers recurring donations, and the public key Dibsy.JS needs."""
+	settings = frappe.get_single("Dibsy Settings")
+	if not settings.is_recurring_enabled():
+		return {"enabled": False}
+	return {"enabled": True, "public_key": settings.get_public_key()}
+
+
 @frappe.whitelist(allow_guest=True)
 @rate_limit(limit=30, seconds=60 * 60)
 def get_status(reference_id):
@@ -279,3 +350,69 @@ def get_status(reference_id):
 		frappe.throw(_("Donation not found"), frappe.DoesNotExistError)
 
 	return donation
+
+
+def _subscription_by_token(manage_token):
+	"""The subscription of a manage link, or None. Every miss looks the same, so tokens can't be probed."""
+	manage_token = (manage_token or "").strip()
+	if len(manage_token) != 32:
+		return None
+	name = frappe.db.get_value("Recurring Donation", {"manage_token": manage_token}, "name")
+	return frappe.get_doc("Recurring Donation", name) if name else None
+
+
+def _not_found():
+	gen_response(404, _("Recurring donation not found"))
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+@rate_limit(limit=30, seconds=60 * 60)
+def get_recurring(manage_token, lang=None):
+	subscription = _subscription_by_token(manage_token)
+	if not subscription:
+		return _not_found()
+	gen_response(200, "OK", recurring.manage_view(subscription, _normalize_lang(lang)))
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60 * 60)
+def cancel_recurring(manage_token, reason=None, lang=None):
+	"""Cancel from the donor's manage page. Cancelling an ended subscription changes nothing."""
+	subscription = _subscription_by_token(manage_token)
+	if not subscription:
+		return _not_found()
+	reason = (reason or "").strip()[:500]
+	cancel_reason = _("Cancelled by donor: {0}").format(reason) if reason else _("Cancelled by donor")
+	subscription.cancel_subscription(cancel_reason)
+	gen_response(200, "OK", recurring.manage_view(subscription, _normalize_lang(lang)))
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=5, seconds=60 * 60)
+def pay_recurring(manage_token, lang=None):
+	"""Complete a payment that needs the donor (an expired step-up), from their manage page."""
+	subscription = _subscription_by_token(manage_token)
+	if not subscription:
+		return _not_found()
+	lang = _normalize_lang(lang)
+	try:
+		payment_url = recurring.pay_now(subscription)
+	except (recurring.PayRefused, dibsy.RecurringChargeError) as exc:
+		# 402: the card was refused; 409: nothing can be charged now. The page shows the fresh state.
+		frappe.clear_messages()
+		status_code = 402 if isinstance(exc, dibsy.RecurringChargeError) else 409
+		subscription.reload()
+		return gen_response(status_code, str(exc), recurring.manage_view(subscription, lang))
+	except (dibsy.DibsyUnreachableError, dibsy.DibsyAccountError) as exc:
+		# The charge may exist, or can't be made until we fix our side: the page asks to come back later
+		frappe.clear_messages()
+		return gen_response(503, str(exc))
+	except frappe.ValidationError as exc:
+		# Something is wrong with this subscription, e.g. it has no card token: trying again won't help
+		frappe.log_error(
+			title=f"Payment from the manage page failed for {subscription.name}",
+			message=dibsy.without_card_token(frappe.get_traceback()),
+		)
+		frappe.clear_messages()
+		return gen_response(409, str(exc), recurring.manage_view(subscription, lang))
+	gen_response(200, "OK", {"payment_url": payment_url})

@@ -25,7 +25,17 @@
   "production_secret_key",
   "redirect_section",
   "success_url",
-  "failure_url"
+  "failure_url",
+  "recurring_section",
+  "enable_recurring",
+  "reminder_days_monthly",
+  "column_break_reminders",
+  "reminder_days_weekly",
+  "retries_section",
+  "max_failed_attempts",
+  "retry_after_days",
+  "column_break_retries",
+  "recurring_alert_role"
  ],
  "fields": [
   {
@@ -100,6 +110,7 @@
    "label": "Test Merchant ID"
   },
   {
+   "description": "Dibsy public key (starts with pk_), sent to every visitor by the card form of recurring donations. Never enter the secret key here.",
    "fieldname": "test_api_key",
    "fieldtype": "Password",
    "label": "Test API Key"
@@ -126,6 +137,7 @@
    "label": "Production Merchant ID"
   },
   {
+   "description": "Dibsy public key (starts with pk_), sent to every visitor by the card form of recurring donations. Never enter the secret key here.",
    "fieldname": "production_api_key",
    "fieldtype": "Password",
    "label": "Production API Key"
@@ -150,13 +162,80 @@
    "fieldname": "failure_url",
    "fieldtype": "Data",
    "label": "Failure Redirect URL"
+  },
+  {
+   "fieldname": "recurring_section",
+   "fieldtype": "Section Break",
+   "label": "Recurring Donations"
+  },
+  {
+   "default": "0",
+   "description": "Shows Weekly, Monthly and Annual donations on the website. On-demand payments must be enabled on the Dibsy account first.",
+   "fieldname": "enable_recurring",
+   "fieldtype": "Check",
+   "label": "Enable Recurring Donations"
+  },
+  {
+   "default": "3",
+   "depends_on": "enable_recurring",
+   "description": "Days before a monthly or annual charge that the donor is reminded. 0 turns the reminder off.",
+   "fieldname": "reminder_days_monthly",
+   "fieldtype": "Int",
+   "label": "Reminder Days (Monthly and Annual)",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_reminders",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "depends_on": "enable_recurring",
+   "description": "Days before a weekly charge that the donor is reminded. 0 turns the reminder off.",
+   "fieldname": "reminder_days_weekly",
+   "fieldtype": "Int",
+   "label": "Reminder Days (Weekly)",
+   "non_negative": 1
+  },
+  {
+   "collapsible": 0,
+   "depends_on": "enable_recurring",
+   "fieldname": "retries_section",
+   "fieldtype": "Section Break",
+   "label": "Failed Recurring Charges"
+  },
+  {
+   "default": "3",
+   "description": "Failed charges in a row after which a recurring donation becomes Failed. Card expired, invalid card, possible fraud and invalid CVV fail it at once.",
+   "fieldname": "max_failed_attempts",
+   "fieldtype": "Int",
+   "label": "Max Failed Attempts",
+   "non_negative": 1
+  },
+  {
+   "default": "1,3",
+   "description": "Days after each failed charge before the next try, comma separated. The last value is used for any later try.",
+   "fieldname": "retry_after_days",
+   "fieldtype": "Data",
+   "label": "Retry After Days"
+  },
+  {
+   "fieldname": "column_break_retries",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Users with this role are emailed when a recurring donation fails, or when Dibsy refuses a charge because of our server or request. System Manager when empty.",
+   "fieldname": "recurring_alert_role",
+   "fieldtype": "Link",
+   "label": "Alert Role",
+   "options": "Role"
   }
  ],
  "icon": "fa fa-credit-card",
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-07-12 15:06:10.236645",
+ "modified": "2026-12-29 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Dibsy Settings",

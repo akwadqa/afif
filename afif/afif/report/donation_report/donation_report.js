@@ -57,7 +57,23 @@ frappe.query_reports["Donation Report"] = {
 			fieldname: "donation_frequency",
 			label: __("Frequency"),
 			fieldtype: "Select",
-			options: ["", "One-Time", "Daily", "Monthly", "Annual"],
+			options: ["", "One-Time", "Weekly", "Monthly", "Annual", "Daily"],
+		},
+		{
+			fieldname: "sequence_type",
+			label: __("Sequence Type"),
+			fieldtype: "Select",
+			options: [
+				{ value: "", label: "" },
+				{ value: "oneoff", label: __("One-off") },
+				{ value: "recurring", label: __("Recurring") },
+			],
+		},
+		{
+			fieldname: "recurring_donation",
+			label: __("Recurring Donation"),
+			fieldtype: "Link",
+			options: "Recurring Donation",
 		},
 		{
 			fieldname: "currency",

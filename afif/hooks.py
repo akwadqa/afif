@@ -184,7 +184,16 @@ scheduler_events = {
     "daily": [
         # "afif.hooks_call.expire_documents"
         "afif.hooks_call.beneficiary_update_required_status"
-    ]
+    ],
+    "hourly": [
+        "afif.dibsy.reconcile_pending_donations",
+    ],
+    "cron": {
+        # 09:00 site time, so donors aren't messaged at midnight
+        "0 9 * * *": [
+            "afif.recurring.run_daily_jobs",
+        ],
+    },
 }
 
 
@@ -277,6 +286,7 @@ website_route_rules = [
     {"from_route": "/account", "to_route": "frontend"},
     {"from_route": "/donate", "to_route": "frontend"},
     {"from_route": "/donate/<path:app_path>", "to_route": "frontend"},
+    {"from_route": "/recurring/<path:app_path>", "to_route": "frontend"},
 ]
 
 website_redirects = [

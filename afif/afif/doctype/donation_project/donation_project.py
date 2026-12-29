@@ -24,6 +24,38 @@ class AmountExceedsRemainingError(frappe.ValidationError):
 	"""Raised when a donation is larger than what the project still needs; the frontend matches on its name."""
 
 
+def get_open_project(project_name, amount):
+	"""The published project, if it still accepts a donation of `amount`; raises the error the frontend expects otherwise."""
+	project = frappe.db.get_value(
+		"Donation Project",
+		{"name": project_name, "published": 1},
+		["name", "status", "required_amount", "donated_amount"],
+		as_dict=True,
+	)
+	if not project:
+		frappe.throw(_("Donation Project not found"), frappe.DoesNotExistError)
+	if project.status == STATUS_CLOSED:
+		frappe.throw(
+			_("This project has reached its required amount and is no longer accepting donations"),
+			ProjectClosedError,
+		)
+
+	amount = flt(amount)
+	if amount <= 0:
+		frappe.throw(_("Amount must be greater than 0"))
+
+	remaining = flt(flt(project.required_amount) - flt(project.donated_amount), 2)
+	if flt(project.required_amount) > 0 and amount > remaining:
+		# Returned alongside the error so the frontend can show the limit in the donor's language,
+		# even for projects that hide their funding figures
+		frappe.local.response["message"] = {"remaining_amount": remaining}
+		frappe.throw(
+			_("The amount is greater than the {0} still needed for this project").format(remaining),
+			AmountExceedsRemainingError,
+		)
+	return project
+
+
 class DonationProject(Document):
 	def validate(self):
 		set_slug(self, SLUG_MAX_LENGTH)

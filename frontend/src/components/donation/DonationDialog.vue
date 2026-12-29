@@ -64,34 +64,27 @@
           <span class="no-admin-fee-badge">{{ t('donation.noAdminFee') }}</span>
         </div>
 
-        <!-- Recurrence: hidden for now -->
-        <!--
-        <div class="dialog-card">
-          <div class="frequency-row">
-            <button type="button" class="frequency-toggle" @click="toggleFrequency('Monthly')">
-              <span class="radio-circle" :class="{ checked: donationFrequency === 'Monthly' }" />
-              <span class="frequency-label">{{ t('donation.frequency.monthly') }}</span>
-            </button>
-            <p class="frequency-desc">{{ t('donation.frequency.monthlyDesc') }}</p>
+        <!-- Holds the recurrence card's place while the settings load, so the form doesn't jump -->
+        <div v-if="!recurringConfig.data && recurringConfig.loading" class="dialog-card frequency-loading" aria-hidden="true">
+          <div class="field-label">
+            <span>{{ t('donation.frequency.title') }}</span>
           </div>
+          <div v-for="option in frequencyOptions" :key="option.value" class="frequency-placeholder" />
+        </div>
 
-          <div class="frequency-row">
-            <button type="button" class="frequency-toggle" @click="toggleFrequency('Annual')">
-              <span class="radio-circle" :class="{ checked: donationFrequency === 'Annual' }" />
-              <span class="frequency-label">{{ t('donation.frequency.annual') }}</span>
-            </button>
-            <p class="frequency-desc">{{ t('donation.frequency.annualDesc') }}</p>
+        <!-- Recurrence: offered once recurring donations are enabled in Dibsy Settings -->
+        <div v-else-if="recurringEnabled" class="dialog-card">
+          <div class="field-label">
+            <span>{{ t('donation.frequency.title') }}</span>
           </div>
-
-          <div class="frequency-row">
-            <button type="button" class="frequency-toggle" @click="toggleFrequency('Daily')">
-              <span class="radio-circle" :class="{ checked: donationFrequency === 'Daily' }" />
-              <span class="frequency-label">{{ t('donation.frequency.daily') }}</span>
+          <div v-for="option in frequencyOptions" :key="option.value" class="frequency-row">
+            <button type="button" class="frequency-toggle" @click="donationFrequency = option.value">
+              <span class="radio-circle" :class="{ checked: donationFrequency === option.value }" />
+              <span class="frequency-label">{{ t(`donation.frequency.${option.key}`) }}</span>
             </button>
-            <p class="frequency-desc">{{ t('donation.frequency.dailyDesc') }}</p>
+            <p class="frequency-desc">{{ t(`donation.frequency.${option.key}Desc`) }}</p>
           </div>
         </div>
-        -->
 
         <!-- Donor info + submit -->
         <div class="dialog-card">
@@ -105,7 +98,7 @@
             <div class="field-group">
               <label class="field-label-plain">
                 {{ t('donation.donorName') }}
-                <span v-if="donorFieldsRequired" class="required-star">*</span>
+                <span v-if="donorFieldsRequired || isRecurring" class="required-star">*</span>
               </label>
               <input
                 type="text"
@@ -132,7 +125,7 @@
             <div class="field-group">
               <label class="field-label-plain">
                 {{ t('donation.donorEmail') }}
-                <span v-if="donorFieldsRequired" class="required-star">*</span>
+                <span v-if="donorFieldsRequired || isRecurring" class="required-star">*</span>
               </label>
               <input
                 type="email"
@@ -144,10 +137,19 @@
             </div>
           </div>
 
+          <template v-if="isRecurring">
+            <DibsyCardForm ref="cardForm" :public-key="recurringConfig.data.public_key" />
+
+            <div class="checkbox-container consent">
+              <input id="dialog-consent" type="checkbox" v-model="recurringConsent" class="custom-checkbox" />
+              <label for="dialog-consent" class="checkbox-label">{{ consentText }}</label>
+            </div>
+          </template>
+
           <p v-if="errorMessage" class="error-text">{{ errorMessage }}</p>
 
-          <button type="button" class="submit-btn" :disabled="!canSubmit || createDonation.loading" @click="submitDonation">
-            {{ isClosed ? t('donation.targetReached') : createDonation.loading ? t('donation.submitting') : `${t('donation.confirmDonate')} ${donationAmount || 0} ${t('donation.currency')}` }}
+          <button type="button" class="submit-btn" :disabled="!canSubmit || isSubmitting" @click="submitDonation">
+            {{ isClosed ? t('donation.targetReached') : isSubmitting ? t('donation.submitting') : `${t('donation.confirmDonate')} ${donationAmount || 0} ${t('donation.currency')}` }}
           </button>
 
           <p class="license-text">{{ t('donation.licenseText') }}</p>
@@ -164,15 +166,19 @@ import { reactive, ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { createResource } from 'frappe-ui'
 import { useLanguage } from '@/composables/useLanguage'
 import { useDonationDialog } from '@/composables/useDonationDialog'
-import { validateDonor, donorPayload } from '@/utils/donorValidation'
+import { validateDonor, validateRecurring, donorPayload } from '@/utils/donorValidation'
 import {
   isProjectClosed,
   isProjectClosedError,
   isAmountExceedsRemainingError,
   getAmountExceedsMessage,
+  recurringConfig,
+  loadRecurringConfig,
+  RECURRING_FREQUENCIES,
 } from '@/data/donation'
+import DibsyCardForm from '@/components/donation/DibsyCardForm.vue'
 
-const { t, isRTL } = useLanguage()
+const { t, isRTL, currentLang } = useLanguage()
 const { isOpen, activeProject, closeDonationDialog } = useDonationDialog()
 
 const viewportWidth = ref(window.innerWidth)
@@ -185,6 +191,8 @@ function onKeydown(e) {
 onMounted(() => {
   window.addEventListener('resize', updateViewportWidth)
   window.addEventListener('keydown', onKeydown)
+  // Fetched with the page rather than on open, so the recurrence card is usually there from the start
+  loadRecurringConfig()
 })
 onUnmounted(() => {
   window.removeEventListener('resize', updateViewportWidth)
@@ -199,6 +207,25 @@ const donationAmount = ref(0)
 const isCustomAmount = ref(!presetAmounts.value.length)
 const donationFrequency = ref('One-Time')
 const errorMessage = ref('')
+const recurringConsent = ref(false)
+const cardForm = ref(null)
+const isTokenizing = ref(false)
+// Changes when the dialog closes, so a submission still waiting for its card token is dropped
+let submission = 0
+
+const frequencyOptions = ['One-Time', ...RECURRING_FREQUENCIES].map((value) => ({
+  value,
+  key: value === 'One-Time' ? 'oneTime' : value.toLowerCase(),
+}))
+const recurringEnabled = computed(() => !!recurringConfig.data?.enabled)
+const isRecurring = computed(() => recurringEnabled.value && donationFrequency.value !== 'One-Time')
+// The exact wording the donor agreed to is stored with the subscription
+const consentText = computed(() =>
+  t(`donation.recurring.consent.${donationFrequency.value}`).replace(
+    '{amount}',
+    `${donationAmount.value || 0} ${t('donation.currency')}`,
+  ),
+)
 
 const donorForm = reactive({
   isAnonymous: false,
@@ -208,10 +235,12 @@ const donorForm = reactive({
 })
 
 function resetForm() {
+  submission += 1
   donationAmount.value = 0
   isCustomAmount.value = !presetAmounts.value.length
   donationFrequency.value = 'One-Time'
   errorMessage.value = ''
+  recurringConsent.value = false
   donorForm.isAnonymous = false
   donorForm.fullName = ''
   donorForm.phone = ''
@@ -219,8 +248,10 @@ function resetForm() {
 }
 
 watch(isOpen, (open) => {
-  if (open) isCustomAmount.value = !presetAmounts.value.length
-  else resetForm()
+  if (open) {
+    isCustomAmount.value = !presetAmounts.value.length
+    loadRecurringConfig()
+  } else resetForm()
 })
 
 function setPresetAmount(amount) {
@@ -231,10 +262,6 @@ function setPresetAmount(amount) {
 function activateCustomAmount() {
   isCustomAmount.value = true
   donationAmount.value = 0
-}
-
-function toggleFrequency(frequency) {
-  donationFrequency.value = donationFrequency.value === frequency ? 'One-Time' : frequency
 }
 
 function extractError(err) {
@@ -279,9 +306,14 @@ const canSubmit = computed(
 )
 
 const donorFieldsRequired = computed(() => !donorForm.isAnonymous)
+const isSubmitting = computed(() => isTokenizing.value || createDonation.loading)
 
 // The donor is correcting the amount, so the previous error no longer applies
 watch(donationAmount, () => {
+  errorMessage.value = ''
+})
+
+watch([donationFrequency, recurringConsent], () => {
   errorMessage.value = ''
 })
 
@@ -290,16 +322,42 @@ watch(() => donorForm.isAnonymous, () => {
   errorMessage.value = ''
 })
 
-function submitDonation() {
-  if (!canSubmit.value) return
-  const donorError = validateDonor(donorForm)
+async function submitDonation() {
+  if (!canSubmit.value || isSubmitting.value) return
+  const donorError =
+    validateDonor(donorForm) ||
+    (isRecurring.value ? validateRecurring({ ...donorForm, consent: recurringConsent.value }) : '')
   errorMessage.value = donorError ? t(donorError) : ''
   if (donorError) return
-  createDonation.submit({
+
+  const payload = {
     donation_project: activeProject.value.name,
     amount: donationAmount.value,
     ...donorPayload(donorForm),
-  })
+  }
+  if (isRecurring.value) {
+    // Read before the wait: what is sent must be what the donor saw and agreed to
+    Object.assign(payload, {
+      frequency: donationFrequency.value,
+      consent: 1,
+      consent_text: consentText.value,
+      lang: currentLang.value,
+    })
+    const currentSubmission = submission
+    isTokenizing.value = true
+    try {
+      const { token, error } = await cardForm.value.getToken()
+      if (submission !== currentSubmission) return
+      if (error) {
+        errorMessage.value = error
+        return
+      }
+      payload.card_token = token
+    } finally {
+      isTokenizing.value = false
+    }
+  }
+  createDonation.submit(payload)
 }
 
 function close() {
@@ -511,6 +569,14 @@ function handleClose() {
   color: #6b7280;
 }
 
+/* The height of one option: its label, the 8px gap and its description */
+.frequency-placeholder {
+  height: 48px;
+  border-radius: 12px;
+  background: #f3f4f6;
+  @apply animate-pulse;
+}
+
 .checkbox-container {
   @apply flex items-center justify-start;
   gap: 12px;
@@ -520,6 +586,10 @@ function handleClose() {
   width: 20px;
   height: 20px;
   accent-color: #0570b6;
+}
+
+.checkbox-container.consent {
+  @apply items-start;
 }
 
 .checkbox-label {

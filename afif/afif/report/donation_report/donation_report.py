@@ -8,7 +8,14 @@ from frappe.utils import flt, get_datetime, getdate
 
 STATUSES = ("Paid", "Pending", "Failed")
 TEXT_FILTERS = ("donor_name", "donor_mobile", "donor_email", "reference_id", "gateway_transaction_id")
-EXACT_FILTERS = ("payment_status", "donation_project", "donation_frequency", "currency")
+EXACT_FILTERS = (
+	"payment_status",
+	"donation_project",
+	"donation_frequency",
+	"currency",
+	"sequence_type",
+	"recurring_donation",
+)
 
 # Group By option -> (id field, title field, doctype) per nesting level
 GROUP_LEVELS = {
@@ -65,6 +72,8 @@ def get_donations(filters):
 			donation.donor_mobile,
 			donation.donor_email,
 			donation.donation_frequency,
+			donation.sequence_type,
+			donation.recurring_donation,
 			donation.payment_status,
 			donation.payment_method,
 			donation.amount,
@@ -143,6 +152,14 @@ def get_columns():
 		{"label": _("Mobile"), "fieldname": "donor_mobile", "fieldtype": "Data", "width": 130},
 		{"label": _("Email"), "fieldname": "donor_email", "fieldtype": "Data", "width": 180},
 		{"label": _("Frequency"), "fieldname": "donation_frequency", "fieldtype": "Data", "width": 100},
+		{"label": _("Sequence Type"), "fieldname": "sequence_type", "fieldtype": "Data", "width": 110},
+		{
+			"label": _("Recurring Donation"),
+			"fieldname": "recurring_donation",
+			"fieldtype": "Link",
+			"options": "Recurring Donation",
+			"width": 140,
+		},
 		{"label": _("Status"), "fieldname": "payment_status", "fieldtype": "Data", "width": 100},
 		{"label": _("Payment Method"), "fieldname": "payment_method", "fieldtype": "Data", "width": 120},
 		{"label": _("Amount"), "fieldname": "amount", "fieldtype": "Currency", "options": "currency", "width": 120},
