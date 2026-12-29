@@ -6,7 +6,7 @@
 | 1. Tracer bullet (manual charge) | in progress: code done, waiting for bench tests and the Dibsy sandbox | `1723a1e`, `d3fb0fa`, `c115dc0`, `0d6af62`, `c431f8a`, `88f703e`, `4af36af`, `b101112`, `1bbd902` |
 | 2. Scheduling, cycles and reminders | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `2b294fc`, `279174e`, `3cc2600`, `fd6e084`, `463a796`, `b0ce15d`, `6b05361`, `96caa9b`, `a57d249` |
 | 3. Failed payments, retries and card expiry | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `3c35ba9`, `5cdc69f`, `10f1b4b`, `0ed8a09`, `ae7bdfa`, `ee47ecb` |
-| 4. Cancellation and self-service | in progress | |
+| 4. Cancellation and self-service | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `a6770f1`, `24def9e`, `a74c3bc`, `e23a614`, `807cc7a`, `73c95f1`, `610aabc`, `9539907`, `a7adfa2`, `1efb30c` |
 
 ## Deviations
 
@@ -35,6 +35,12 @@
 - 2026-12-29 (phase 3): **Charge now** also sends a step-up link to the donor (before, only the admin saw it).
 - 2026-12-29 (phase 3): `translations.js` isn't changed: the failure messages are backend email/SMS texts (ar/en) in `afif/recurring.py`, like phase 2. Draft wording, to be approved by the client.
 - 2026-12-29 (phase 3): when a webhook makes a subscription `Failed`, the token void (an HTTP call to Dibsy) runs while that webhook is handled. A failed void is logged and the token is kept, as in phase 2's stop.
+- 2026-12-29 (phase 4): decisions recorded in [phase-4-cancellation.md](phase-4-cancellation.md#decisions-2026-12-29).
+- 2026-12-29 (phase 4): the Dibsy Settings fields `test_public_key` / `production_public_key` (added in phase 1) are removed. Dibsy.JS now uses `test_api_key` / `production_api_key`, which hold the integration's values. The values stored for the removed fields are left in `__Auth` and are no longer read.
+- 2026-12-29 (phase 4): the manage page has its own layout (nav bar and footer, no donation dialog) instead of `DefaultLayout`, because that layout loads Google Analytics, which would get the donor's token in the URL.
+- 2026-12-29 (phase 4): the page shows the site language the donor picked, not the subscription's `language`; the project title comes back in that language. A `Failed` subscription shows a "Donate again" link to `/donate`.
+- 2026-12-29 (phase 4): Donation Report: `Weekly` added to the frequency filter (`Daily` kept last, for older donations). The Donation list's report shortcut forwards the two new filters.
+- 2026-12-29 (phase 4): `vite.config.js` excludes `e2e/` from vitest. The e2e serves the built SPA with a small Node server (`e2e/serve.mjs`) that mimics Frappe's `/assets/afif/frontend` paths, so it runs without a bench. Build into a bench-like copy and pass its folder as `E2E_DIST`, so the tracked `afif/public/frontend` isn't overwritten.
 
 ## Verification (phase 1)
 
@@ -57,6 +63,15 @@
 - All the donor messages (8 kinds, ar and en, including the failure texts by code) were rendered with Jinja and a stubbed `frappe`. The card expiry parsing was checked for `MM/YY`, leap Februaries and bad values. The Desk list indicator was evaluated with Node for the Retrying, Failed and Active cases.
 - `ruff check` (pyflakes, pycodestyle, bugbear) and `ruff format --check` (tabs, line length 110) are clean on the changed Python files. Biome is clean on the new `recurring_donation_list.js`.
 - Not verified: bench tests, email and SMS delivery and the admin alert recipients on a real site (checked at the end of all phases), and card `2223 0000 0000 0007` on the Dibsy test environment.
+
+## Verification (phase 4)
+
+- Python: tests written in `recurring_donation/test_recurring_donation.py` (`TestCancel`: void and confirmation, cancelling twice, `Pending Setup`, reason and role required, skipped by the scheduler) and `afif/tests/test_recurring.py` (`TestRetryTokenVoids`, `TestManageEndpoints`, `TestPayFromManagePage`, `TestDonationReportFilters`). The Dibsy test fixture in `afif/tests/test_dibsy.py` now stores the public key in `test_api_key`, which the existing recurring-config test reads. **They have not run** (no bench in the development container).
+- The donor messages with the new "cancelled" kind and the step-up text with the manage link were rendered with Jinja and a stubbed `frappe`, in ar and en.
+- `ruff check` (pyflakes, pycodestyle, bugbear, line length 110) and `ruff format --check` (tabs) find nothing in the lines this phase changed. The remaining findings (long lines in `get_columns` of `donation_report.py`, `donation_api.py` lines 56 and 154, `hooks.py`) are in code this phase didn't touch.
+- Frontend: `vitest run` passes (12 files, 108 tests, including 6 for `recurringApi.js`). `vite build` passes in a bench-like copy. Biome is clean on the new files; `router.js`, `translations.js`, `vite.config.js`, `donation_report.js` and `donation_list.js` report the same errors as before the change.
+- Playwright (`yarn e2e`, Chromium, against the built SPA with mocked API routes): 6 tests pass: view and cancel with a reason, keep without a request, unknown link, "Complete payment" redirects to the payment URL, a refused payment shows the error and the new state, Arabic RTL by default. The page was also checked by screenshot in Arabic and English.
+- Not verified: bench tests, the endpoints and the `/recurring/<token>` route on a real site (needs `bench restart` and `yarn build`), the token void on the Dibsy test environment, and email and SMS delivery (checked at the end of all phases).
 
 ## Open issues
 
