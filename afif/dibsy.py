@@ -18,12 +18,16 @@ import json
 import frappe
 from frappe import _
 from frappe.integrations.utils import make_request
-from frappe.utils import flt, get_url, now_datetime
+from frappe.utils import add_to_date, flt, get_url, now_datetime
 
+# Statuses from Dibsy's "Status changes" page. Refunds and unknown statuses are left out on
+# purpose: they must not change a donation automatically (finance handles refunds in Dibsy).
 STATUS_MAP = {
 	"paid": "Paid",
 	"succeeded": "Paid",
 	"completed": "Paid",
+	# Paid out to the bank, after succeeded: still paid if the succeeded webhook was lost
+	"settled": "Paid",
 	"failed": "Failed",
 	"declined": "Failed",
 	"canceled": "Failed",
@@ -32,6 +36,7 @@ STATUS_MAP = {
 	"open": "Pending",
 	"pending": "Pending",
 	"authorized": "Pending",
+	"on hold": "Pending",
 }
 
 
@@ -135,12 +140,39 @@ def fetch_payment(payment_id):
 	return _get(f"/payments/{payment_id}")
 
 
-def _apply_status(donation, dibsy_status, payment):
+def map_status(dibsy_status):
+	"""The Donation status for a Dibsy payment status, or None when it must not change the donation."""
+	return STATUS_MAP.get((dibsy_status or "").strip().lower())
+
+
+def _failure_reason(payment):
+	details = payment.get("details")
+	details = details if isinstance(details, dict) else {}
+	code = details.get("failureReason")
+	message = details.get("failureMessage")
+	if code and message:
+		return f"{code}: {message}"
+	return code or message or payment.get("status") or _("Payment failed")
+
+
+def _apply_status(donation_name, payment):
+	"""
+	Write a Dibsy payment's status onto its Donation. The row is locked first, so a webhook,
+	its retries and the reconciliation job can't credit the project twice for one payment.
+	"""
+	donation = frappe.get_doc("Donation", donation_name, for_update=True)
 	if donation.payment_status == "Paid":
 		# Already finalized - never re-credit or downgrade a completed donation.
-		return
+		return donation
 
-	mapped = STATUS_MAP.get((dibsy_status or "").lower(), "Pending")
+	dibsy_status = payment.get("status")
+	mapped = map_status(dibsy_status)
+	if not mapped:
+		frappe.log_error(
+			title=f"Dibsy status '{dibsy_status}' not applied to {donation.name}",
+			message=json.dumps(payment, indent=2, default=str),
+		)
+		return donation
 
 	donation.payment_status = mapped
 	donation.gateway_transaction_id = payment.get("id") or donation.gateway_transaction_id
@@ -149,10 +181,11 @@ def _apply_status(donation, dibsy_status, payment):
 	if mapped == "Paid":
 		donation.paid_at = now_datetime()
 	elif mapped == "Failed":
-		donation.failure_reason = payment.get("failureReason") or payment.get("status") or _("Payment failed")
+		donation.failure_reason = _failure_reason(payment)
 
 	donation.save(ignore_permissions=True)
 	frappe.db.commit()
+	return donation
 
 
 @frappe.whitelist(allow_guest=True)
@@ -162,30 +195,85 @@ def dibsy_webhook():
 	used to identify which payment to look up - the actual status is re-fetched
 	server-to-server from Dibsy before it is trusted and written onto the
 	Donation, so a forged webhook body alone cannot mark a donation as paid.
+
+	Dibsy retries any non-2xx answer for about 8.5 hours, so a failure we might
+	recover from (Dibsy unreachable, a save error) is re-raised instead of
+	answered with OK. Requests a retry can't fix are acknowledged.
 	"""
+	payload = frappe.request.get_json(silent=True) or {}
+	payment_id = payload.get("id")
+	if not payment_id or payload.get("resource", "payment") != "payment":
+		return "OK"
+
+	donation_name = frappe.db.get_value("Donation", {"gateway_transaction_id": payment_id}, "name")
+	if not donation_name:
+		frappe.log_error(title="Dibsy webhook: Donation not found", message=payment_id)
+		return "OK"
+
 	try:
-		payload = frappe.request.get_json(silent=True) or {}
-		payment_id = payload.get("id")
-		if not payment_id:
-			return "OK"
-
-		payment = fetch_payment(payment_id)
-
-		donation_name = frappe.db.get_value("Donation", {"gateway_transaction_id": payment_id}, "name")
-
-		if not donation_name:
-			frappe.log_error(
-				title="Dibsy webhook: Donation not found",
-				message=json.dumps(payment, indent=2, default=str),
-				
-			)
-			return "OK"
-
-		donation = frappe.get_doc("Donation", donation_name)
-		_apply_status(donation, payment.get("status"), payment)
-
-		return "OK"
-
+		_apply_status(donation_name, fetch_payment(payment_id))
 	except Exception:
-		frappe.log_error( "Dibsy webhook failed",frappe.get_traceback())
-		return "OK"
+		frappe.log_error(title=f"Dibsy webhook failed for {donation_name}", message=frappe.get_traceback())
+		raise
+
+	return "OK"
+
+
+def reconcile_pending_donations(dry_run=0, max_age_days=7, min_age_minutes=30, limit=100):
+	"""
+	Re-fetch Pending donations from Dibsy and apply their real status, to catch up on
+	webhooks that were lost or gave up retrying. Runs hourly; with dry_run it changes
+	nothing and returns what it would change, e.g. to inspect old stuck donations first.
+	"""
+	dry_run = frappe.utils.cint(dry_run)
+	now = now_datetime()
+	donations = frappe.get_all(
+		"Donation",
+		filters={
+			"payment_status": "Pending",
+			"gateway_transaction_id": ("is", "set"),
+			"creation": (
+				"between",
+				[
+					add_to_date(now, days=-frappe.utils.cint(max_age_days)),
+					add_to_date(now, minutes=-frappe.utils.cint(min_age_minutes)),
+				],
+			),
+		},
+		fields=["name", "reference_id", "creation", "gateway_transaction_id"],
+		order_by="creation asc",
+		limit=frappe.utils.cint(limit),
+	)
+
+	summary = {"checked": len(donations), "result": {}, "errors": []}
+	if dry_run:
+		summary["rows"] = []
+
+	for donation in donations:
+		try:
+			payment = fetch_payment(donation.gateway_transaction_id)
+			result = map_status(payment.get("status")) or "Unchanged"
+			if dry_run:
+				summary["rows"].append(
+					{
+						"donation": donation.name,
+						"reference_id": donation.reference_id,
+						"created": str(donation.creation),
+						"dibsy_status": payment.get("status"),
+						"would_become": result,
+					}
+				)
+			elif result not in ("Pending", "Unchanged"):
+				# Only final statuses are written, so donations still open, or refunded ones that
+				# finance reviews in Dibsy, aren't re-saved and re-logged every hour
+				_apply_status(donation.name, payment)
+		except Exception:  # noqa: BLE001 - one bad payment must not stop the rest of the batch
+			frappe.db.rollback()
+			frappe.log_error(
+				title=f"Dibsy reconciliation failed for {donation.name}", message=frappe.get_traceback()
+			)
+			summary["errors"].append(donation.name)
+			continue
+		summary["result"][result] = summary["result"].get(result, 0) + 1
+
+	return summary
