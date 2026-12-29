@@ -13,6 +13,7 @@ A failed recurring charge is retried or stopped according to its failure code. A
   - Permanent: `card_expired`, `invalid_card_number`, `possible_fraud`, `invalid_cvv`. `Failed` at once.
   - Our side, not the donor: `ip_not_permitted`, `account_error` (Dibsy answered 401, 403 or 429) and `api_error` (any other refused request). Retried the next day, **not counted** as an attempt. Admin is alerted and the donor isn't messaged.
   - `ip_not_permitted`, `account_error` and missing Dibsy Settings would fail every other charge too, so the daily run stops there and the rest wait for the next run.
+  - A **Charge now** that fails before the due date, while nothing is being retried, isn't counted and keeps `next_charge_date`: the scheduled charge is the next try. A permanent code still means `Failed`.
   - A success resets `failed_attempts`, and the next date comes from the anchor again (phase 2 rule), so retries never move the cycle.
 - **`Failed` is final:** the card token is voided (as in phase 2's stop), and the donor is invited to subscribe again.
 - **Late or repeated results:** only the subscription's latest charge changes it. A repeated webhook changes nothing, because the Donation status doesn't change.
