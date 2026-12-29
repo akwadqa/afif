@@ -95,7 +95,7 @@
 
 ## Open issues
 
-- **Blocks go-live:** the recurring signup still shows card fields in our dialog. Phase 5 removes them. First to find out: does Dibsy's own page save the card for later charges?
+- **Blocks go-live:** the recurring signup still shows card fields in our dialog. Phase 5 removes them. First to find out: does Dibsy's own page save the card for later charges? Until then, the card fields sit in a "Secure payment by Dibsy" box that says Afif never sees or stores the card.
 - To approve: the `commit()` calls around Dibsy requests. Without the one before a charge, a timeout would roll back the Donation and the next run would charge again.
 - The Dibsy test environment (on-demand enabled, keys) is needed to close each phase.
 - Email and SMS sending channels on the dev and production sites: to be checked at the end of all phases.
