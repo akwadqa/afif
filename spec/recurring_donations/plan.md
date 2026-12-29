@@ -137,6 +137,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 | `failed_attempts` | Int, read-only | reset on success |
 | `last_failure_reason` | Small Text, read-only | `failureReason` code + message |
 | `reminder_sent_for` | Date, read-only | the charge date the reminder was sent for |
+| `expiry_warned_for` | Date, read-only | the card or token expiry date the warning was sent for (added in phase 3) |
 | `consent_at`, `consent_ip`, `consent_text` | Datetime, Data, Small Text, read-only | |
 | `cancelled_at`, `cancel_reason` | Datetime, Small Text | |
 | `manage_token` | Data, read-only, unique | random secret for the donor's manage link |
@@ -147,6 +148,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 |---|---|---|
 | `recurring_donation` | Link → Recurring Donation, read-only | empty for one-off donations |
 | `sequence_type` | Select `oneoff / recurring`, read-only | as sent to Dibsy |
+| `failure_code` | Data, read-only | Dibsy `details.failureReason`, or `api_error` (added in phase 3) |
 | `donation_frequency` | existing | options become `One-Time / Weekly / Monthly / Annual` (existing `Daily` / `Annual` values are kept as they are; a patch only if any exist) |
 
 ### Changes to `Dibsy Settings`
@@ -158,7 +160,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 | `max_failed_attempts` | Int | default 3 |
 | `retry_after_days` | Data | default `1,3` |
 | `reminder_days_monthly`, `reminder_days_weekly` | Int | defaults 3 and 1; the monthly value also applies to annual; 0 turns reminders off |
-| `recurring_failure_notify` | Link → User / Role | who is told internally (to be decided) |
+| `recurring_alert_role` | Link → Role | who is emailed internal alerts; System Manager when empty (decided in phase 3) |
 
 ## Affected areas
 
