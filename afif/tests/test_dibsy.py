@@ -495,6 +495,23 @@ class TestChargeRecurring(DibsyTestCase):
 		self.last_post.assert_not_called()
 		self.assertEqual(len(self.charges(subscription)), 1)
 
+	def test_a_cancellation_just_before_the_request_stops_the_charge(self):
+		subscription = self.make_subscription(status="Active")
+
+		# The first commit releases the lock that a cancellation is waiting for
+		def cancelled_by_the_donor():
+			frappe.db.set_value("Recurring Donation", subscription.name, "status", "Cancelled")
+
+		with (
+			patch.object(frappe.db, "commit", side_effect=cancelled_by_the_donor),
+			patch.object(dibsy, "_post") as post,
+			self.assertRaises(dibsy.ChargeNotAllowedError),
+		):
+			dibsy.charge_recurring(subscription)
+
+		post.assert_not_called()
+		self.assertEqual([charge.payment_status for charge in self.charges(subscription)], ["Failed"])
+
 	def test_setup_with_a_failed_first_charge_is_never_charged(self):
 		subscription = self.make_subscription()
 		self.charge(subscription, {"id": "pt_first", "status": "failed"})

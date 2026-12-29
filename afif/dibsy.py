@@ -286,6 +286,16 @@ def charge_recurring(subscription, still_due=None):
 	).insert(ignore_permissions=True)
 	# The Donation must exist before Dibsy can send a webhook about it
 	frappe.db.commit()
+	# Locked again until Dibsy answers, so a cancellation either comes first and stops this charge, or
+	# waits and sees its result. The Donation goes first, as in a webhook, so the two can't deadlock.
+	donation = frappe.get_doc("Donation", donation.name, for_update=True)
+	subscription = frappe.get_doc("Recurring Donation", subscription.name, for_update=True)
+	if subscription.status not in ("Pending Setup", "Active"):
+		donation.db_set(
+			{"payment_status": "Failed", "failure_reason": "Cancelled before the charge was sent"},
+			commit=True,
+		)
+		frappe.throw(_("Only an active recurring donation can be charged."), ChargeNotAllowedError)
 
 	payload = _payment_payload(settings, donation)
 	payload["method"] = "creditcard"

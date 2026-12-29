@@ -166,13 +166,17 @@ class RecurringDonation(Document):
 				self.start_date = charge_date
 				self.update_card_details()
 			self.last_charge_date = charge_date
+			from afif.recurring import queue_receipt
+
+			queue_receipt(donation)
+			if self.status in ENDED_STATUSES:
+				# Paid through a checkout opened before the end: recorded, but nothing is charged after it
+				self.save(ignore_permissions=True)
+				return
 			# The charge paid for the cycle due on next_charge_date, even if it was paid late or early,
 			# so the next one is the cycle after both; missed cycles are skipped, never charged together
 			paid_through = max(charge_date, getdate(self.next_charge_date or charge_date))
 			self.next_charge_date = next_due_date_after(self.start_date, self.frequency, paid_through)
-			from afif.recurring import queue_receipt
-
-			queue_receipt(donation)
 			self.failed_attempts = 0
 			self.last_failure_reason = None
 		elif donation.payment_status == "Failed":

@@ -268,6 +268,23 @@ MESSAGES = {
 			"موعد الخصم القادم: {next_date}.",
 		},
 	},
+	# A charge that was already in progress when the donation ended
+	"final_receipt": {
+		"en": {
+			"subject": "Thank you for your donation",
+			"body": "Thank you, {name}. We received your donation of {amount} for {project}. This payment was "
+			"already in progress when your {frequency} donation ended. Your card will not be charged again.",
+			"sms": "{organization}: thank you, we received your donation of {amount} for {project}. Your "
+			"{frequency} donation has ended, and your card will not be charged again.",
+		},
+		"ar": {
+			"subject": "شكراً لتبرعك",
+			"body": "شكراً لك {name}، استلمنا تبرعك بمبلغ {amount} لمشروع {project}. كانت هذه الدفعة قيد "
+			"التنفيذ عندما توقف تبرعك {frequency}، ولن يُخصم أي مبلغ آخر من بطاقتك.",
+			"sms": "{organization}: شكراً لك، استلمنا تبرعك بمبلغ {amount} لمشروع {project}. توقف تبرعك "
+			"{frequency}، ولن يُخصم أي مبلغ آخر من بطاقتك.",
+		},
+	},
 	"stopped": {
 		"en": {
 			"subject": "Your recurring donation has been stopped",
@@ -579,7 +596,7 @@ def send_receipt(donation):
 	subscription = frappe.get_doc("Recurring Donation", donation.recurring_donation)
 	notify(
 		subscription,
-		"receipt",
+		"final_receipt" if subscription.status in ENDED_STATUSES else "receipt",
 		date=getdate(donation.paid_at),
 		reference=donation.reference_id,
 		next_date=subscription.next_charge_date,
@@ -668,7 +685,7 @@ def notify(subscription, kind, **values):
 
 
 # Messages after which the subscription has ended, so they carry no manage link
-ENDED = ("stopped", "failed", "cancelled")
+ENDED = ("stopped", "failed", "cancelled", "final_receipt")
 
 
 def _render(

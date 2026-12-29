@@ -256,6 +256,31 @@ class TestReceipts(SchedulerTestCase):
 				self.assertEqual(sms["receiver_list"], ["+97455512345"])
 				self.assertIn(subscription.next_charge_date.strftime("%d/%m/%Y"), sms["msg"])
 
+	def test_a_payment_in_progress_at_the_cancellation_is_recorded_without_a_next_charge(self):
+		for status in ("Active", "Pending Setup"):
+			with self.subTest(status=status):
+				subscription = self.due_subscription(status=status, language="en")
+				donation = self.first_charge(subscription)
+				with patch.object(dibsy, "_delete", return_value=deleted()):
+					self.subscription(subscription).stop("Cancelled by donor")
+				before = self.subscription(subscription)
+
+				with patch.object(recurring, "queue_receipt") as queue_receipt:
+					self.webhook_status(donation, "succeeded")
+
+				queue_receipt.assert_called_once()
+				after = self.subscription(subscription)
+				self.assertEqual(after.status, "Cancelled")
+				self.assertEqual(after.last_charge_date, getdate())
+				self.assertEqual(after.next_charge_date, before.next_charge_date)
+
+				recurring.send_receipt(donation.name)
+
+				email = self.sendmail.call_args.kwargs["args"]
+				self.assertNotIn("Next charge", dict(email["details"]))
+				self.assertIsNone(email["manage_url"])
+				self.assertIn("will not be charged again", self.send_sms.call_args.kwargs["msg"])
+
 	def test_no_sms_without_a_mobile(self):
 		_subscription, donation = self.paid_donation(is_anonymous=1, donor_mobile=None)
 
