@@ -503,7 +503,9 @@ export default {
       },
       recurring: {
         cardTitle: 'بيانات البطاقة',
-        cardHint: 'التبرع الدوري متاح بالبطاقات البنكية فقط. سيطلب منك البنك تأكيد الدفعة الأولى.',
+        cardHint: 'التبرع الدوري متاح بالبطاقات البنكية فقط. بعد المتابعة، سيطلب منك البنك تأكيد الدفعة الأولى.',
+        securedBy: 'دفع آمن عبر Dibsy',
+        secureNote: 'تُرسل بيانات بطاقتك مباشرةً إلى Dibsy، ولا تطّلع عليها جمعية عفيف الخيرية ولا تحفظها. وعند إلغاء التبرع تُحذف بطاقتك.',
         loadingCard: 'جاري تحميل نموذج البطاقة...',
         cardLoadError: 'تعذر تحميل نموذج البطاقة. يرجى تحديث الصفحة والمحاولة مرة أخرى.',
         cardError: 'يرجى التأكد من بيانات البطاقة.',
@@ -1553,7 +1555,9 @@ export default {
       },
       recurring: {
         cardTitle: 'Card details',
-        cardHint: 'Recurring donations are by bank card only. Your bank will ask you to confirm the first payment.',
+        cardHint: 'Recurring donations are by bank card only. After you continue, your bank will ask you to confirm the first payment.',
+        securedBy: 'Secure payment by Dibsy',
+        secureNote: 'Your card details go straight to Dibsy. Afif Charity never sees or stores them. When you cancel, your card is removed.',
         loadingCard: 'Loading the card form...',
         cardLoadError: 'The card form could not be loaded. Please refresh the page and try again.',
         cardError: 'Please check your card details.',

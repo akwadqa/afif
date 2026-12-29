@@ -6,17 +6,28 @@
     </div>
     <p class="card-hint">{{ t('donation.recurring.cardHint') }}</p>
 
-    <p v-if="state === 'loading'" class="card-hint">{{ t('donation.recurring.loadingCard') }}</p>
-    <p v-else-if="state === 'error'" class="error-text">{{ t('donation.recurring.cardLoadError') }}</p>
-
-    <!-- Dibsy.JS mounts its iframes into these divs; they stay in the DOM while it loads -->
-    <div v-show="state === 'ready'" class="card-fields">
-      <div v-for="field in DIBSY_CARD_FIELDS" :key="field" class="field-group" :class="`field-${field}`">
-        <span class="field-label-plain">{{ t(`donation.recurring.${field}`) }}</span>
-        <div :id="`dibsy-${field}`" class="dibsy-field" />
-        <p v-if="fieldErrors[field]" class="error-text">{{ fieldErrors[field] }}</p>
+    <!-- The fields are Dibsy's iframes styled like ours, so the box tells donors who receives the card -->
+    <section class="secure-box">
+      <div class="secure-header">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4 shrink-0" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+        </svg>
+        <span>{{ t('donation.recurring.securedBy') }}</span>
       </div>
-    </div>
+      <p class="secure-note">{{ t('donation.recurring.secureNote') }}</p>
+
+      <p v-if="state === 'loading'" class="card-hint">{{ t('donation.recurring.loadingCard') }}</p>
+      <p v-else-if="state === 'error'" class="error-text">{{ t('donation.recurring.cardLoadError') }}</p>
+
+      <!-- Dibsy.JS mounts its iframes into these divs; they stay in the DOM while it loads -->
+      <div v-show="state === 'ready'" class="card-fields">
+        <div v-for="field in DIBSY_CARD_FIELDS" :key="field" class="field-group" :class="`field-${field}`">
+          <span class="field-label-plain">{{ t(`donation.recurring.${field}`) }}</span>
+          <div :id="`dibsy-${field}`" class="dibsy-field" />
+          <p v-if="fieldErrors[field]" class="error-text">{{ fieldErrors[field] }}</p>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -107,6 +118,33 @@ defineExpose({ getToken })
   font-size: 13px;
   letter-spacing: 0.28px;
   color: #6b7280;
+}
+
+.secure-box {
+  @apply flex flex-col items-stretch;
+  gap: 12px;
+  padding: 16px;
+  background: #ffffff;
+  border: 1px solid #d6eefb;
+  border-radius: 16px;
+}
+
+.secure-header {
+  @apply flex items-center justify-start;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.28px;
+  color: #34b0ee;
+}
+
+.secure-note {
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.28px;
+  color: #3e4850;
+  text-align: start;
 }
 
 .card-fields {
