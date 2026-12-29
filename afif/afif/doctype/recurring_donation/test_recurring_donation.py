@@ -389,6 +389,79 @@ class TestStop(RecurringTestCase):
 		delete.assert_not_called()
 
 
+class TestCancel(RecurringTestCase):
+	def setUp(self):
+		super().setUp()
+		notify = patch("afif.recurring.notify")
+		self.notify = notify.start()
+		self.addCleanup(notify.stop)
+
+	def cancel(self, subscription, reason="Donor asked by phone"):
+		with patch.object(dibsy, "_delete", return_value=deleted()) as delete:
+			result = self.subscription(subscription).cancel_now(reason)
+		return result, delete
+
+	def test_voids_the_token_cancels_and_confirms_to_the_donor(self):
+		subscription = self.make_subscription(status="Active")
+
+		result, delete = self.cancel(subscription)
+
+		self.assertTrue(result)
+		delete.assert_called_once_with("/customers/ct_test_customer/card-tokens/tk_test_token")
+		subscription = self.subscription(subscription)
+		self.assertEqual(
+			(subscription.status, subscription.cancel_reason), ("Cancelled", "Donor asked by phone")
+		)
+		self.assertFalse(subscription.card_token)
+		self.assertFalse(subscription.get_password("card_token", raise_exception=False))
+		self.assertEqual(self.notify.call_args.args[1], "cancelled")
+
+	def test_cancelling_twice_or_an_ended_subscription_changes_nothing(self):
+		subscription = self.make_subscription(status="Active")
+		self.cancel(subscription)
+		failed = self.make_subscription(status="Failed")
+
+		for ended in (subscription, failed):
+			with self.subTest(status=self.subscription(ended).status):
+				self.notify.reset_mock()
+				result, delete = self.cancel(ended)
+
+				self.assertFalse(result)
+				delete.assert_not_called()
+				self.notify.assert_not_called()
+
+	def test_a_pending_setup_can_be_cancelled(self):
+		subscription = self.make_subscription()
+
+		result, _delete = self.cancel(subscription)
+
+		self.assertTrue(result)
+		self.assertEqual(self.subscription(subscription).status, "Cancelled")
+
+	def test_needs_a_reason_and_system_manager(self):
+		subscription = self.make_subscription(status="Active")
+		with self.assertRaises(frappe.MandatoryError):
+			self.cancel(subscription, reason="  ")
+
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			self.cancel(subscription)
+
+	def test_the_scheduler_skips_a_cancelled_subscription(self):
+		from afif import recurring
+
+		subscription = self.make_subscription(status="Active", start_date=add_days(getdate(), -30))
+		subscription.db_set("next_charge_date", getdate())
+		self.cancel(subscription)
+
+		with patch.object(dibsy, "_post"), patch.object(frappe.db, "rollback"):
+			summary = recurring.charge_due_subscriptions()
+
+		self.assertNotIn(subscription.name, summary["charged"] + summary["skipped"] + summary["errors"])
+		self.assertEqual(frappe.get_all("Donation", filters={"recurring_donation": subscription.name}), [])
+
+
 class TestCreateRecurringDonation(RecurringTestCase):
 	def dibsy_post(self, path, payload):
 		self.requests.append((path, payload))

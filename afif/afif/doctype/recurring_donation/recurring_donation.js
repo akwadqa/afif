@@ -3,7 +3,25 @@
 
 frappe.ui.form.on('Recurring Donation', {
 	refresh(frm) {
-		if (frm.doc.status !== 'Active' || !frappe.user.has_role('System Manager')) return;
+		if (!frappe.user.has_role('System Manager')) return;
+
+		if (['Pending Setup', 'Active'].includes(frm.doc.status)) {
+			frm.add_custom_button(__('Cancel'), () => {
+				frappe.prompt(
+					{ fieldname: 'reason', fieldtype: 'Small Text', label: __('Reason'), reqd: 1 },
+					({ reason }) => {
+						frm.call({ doc: frm.doc, method: 'cancel_now', args: { reason }, freeze: true }).then(() => {
+							frappe.show_alert({ message: __('Recurring donation cancelled'), indicator: 'green' });
+							frm.reload_doc();
+						});
+					},
+					__('Cancel recurring donation'),
+					__('Cancel donation'),
+				);
+			});
+		}
+
+		if (frm.doc.status !== 'Active') return;
 
 		frm.add_custom_button(__('Charge now'), () => {
 			frappe.confirm(

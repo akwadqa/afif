@@ -258,6 +258,23 @@ MESSAGES["card_expiring"] = {
 	},
 }
 
+MESSAGES["cancelled"] = {
+	"en": {
+		"subject": "Your {frequency} donation has been cancelled",
+		"body": "Dear {name}, your {frequency} donation of {amount} for {project} has been cancelled, "
+		"and your card will not be charged again. Thank you for your support.",
+		"sms": "{organization}: your {frequency} donation for {project} has been cancelled. Your card will "
+		"not be charged again. Thank you.",
+	},
+	"ar": {
+		"subject": "تم إلغاء تبرعك {frequency}",
+		"body": "عزيزي {name}، تم إلغاء تبرعك {frequency} بمبلغ {amount} لمشروع {project}، ولن يُخصم أي "
+		"مبلغ آخر من بطاقتك. شكراً لدعمك.",
+		"sms": "{organization}: تم إلغاء تبرعك {frequency} لمشروع {project}، ولن يُخصم أي مبلغ آخر من "
+		"بطاقتك. شكراً لك.",
+	},
+}
+
 # The button of an email, and the labels of its dates, for messages that have them
 ACTIONS = {
 	"failed": {"url": "donate_url", "en": "Donate again", "ar": "تبرّع من جديد"},
@@ -470,7 +487,7 @@ def notify(subscription, kind, **values):
 
 
 # Messages after which the subscription has ended, so they carry no manage link
-ENDED = ("stopped", "failed")
+ENDED = ("stopped", "failed", "cancelled")
 
 
 def _render(

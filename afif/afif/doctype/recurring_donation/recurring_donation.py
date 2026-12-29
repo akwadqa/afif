@@ -90,6 +90,28 @@ class RecurringDonation(Document):
 		after_charge(self, charge)
 		return charge
 
+	@frappe.whitelist()
+	def cancel_now(self, reason):
+		"""Desk's Cancel button."""
+		frappe.only_for("System Manager")
+		reason = (reason or "").strip()
+		if not reason:
+			frappe.throw(_("Please enter the reason for cancelling."), frappe.MandatoryError)
+		return self.cancel_subscription(reason)
+
+	def cancel_subscription(self, reason):
+		"""
+		Cancel at the request of an admin or the donor, and confirm it to the donor. Returns False when
+		the subscription had already ended (Failed or Cancelled), so cancelling twice changes nothing.
+		"""
+		if self.status not in ("Pending Setup", "Active"):
+			return False
+		self.stop(reason)
+		from afif.recurring import notify
+
+		notify(self, "cancelled")
+		return True
+
 	def stop(self, reason):
 		"""
 		Cancel the subscription and void its card token at Dibsy, so it can never be charged again.
@@ -115,6 +137,8 @@ class RecurringDonation(Document):
 			)
 		if voided:
 			remove_encrypted_password(self.doctype, self.name, "card_token")
+			# The column only holds the mask; cleared so Desk shows that no token is kept
+			self.card_token = None
 
 	def on_charge_result(self, donation):
 		"""Called when one of this subscription's Donations becomes Paid or Failed."""
