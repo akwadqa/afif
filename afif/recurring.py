@@ -387,18 +387,20 @@ MESSAGES["card_expiring"] = {
 	"en": {
 		"subject": "The card for your {frequency} donation is expiring",
 		"body": "Dear {name}, the card you use for your {frequency} donation of {amount} for {project} "
-		"expires on {date}, before the next charge. When it expires, the donation will stop. "
-		"To keep donating, please subscribe again with a new card.",
-		"sms": "{organization}: your card expires on {date}, before the next charge of your {frequency} "
-		"donation for {project}. To keep donating, subscribe again with a new card: {donate_url}",
+		"has an expiry date of {date}, before the next charge on {next_date}, so that charge will fail "
+		"and the donation will stop. To keep donating, please subscribe again with a new card. The first "
+		"payment is taken on the day you subscribe.",
+		"sms": "{organization}: your card's expiry date is {date}, before the next charge of your "
+		"{frequency} donation for {project} on {next_date}. To keep donating, subscribe again with a new "
+		"card: {donate_url}",
 	},
 	"ar": {
 		"subject": "بطاقة تبرعك {frequency} على وشك الانتهاء",
 		"body": "عزيزي {name}، تنتهي صلاحية البطاقة التي تستخدمها لتبرعك {frequency} بمبلغ {amount} لمشروع "
-		"{project} بتاريخ {date}، أي قبل الخصم القادم، وعندها سيتوقف التبرع. لمواصلة التبرع، يرجى "
-		"الاشتراك من جديد ببطاقة أخرى.",
-		"sms": "{organization}: تنتهي صلاحية بطاقتك بتاريخ {date} قبل الخصم القادم لتبرعك {frequency} "
-		"لمشروع {project}. لمواصلة التبرع اشترك من جديد ببطاقة أخرى: {donate_url}",
+		"{project} بتاريخ {date}، أي قبل الخصم القادم بتاريخ {next_date}، لذلك سيتعذّر الخصم وسيتوقف "
+		"التبرع. لمواصلة التبرع، يرجى الاشتراك من جديد ببطاقة أخرى، وتُخصم الدفعة الأولى يوم الاشتراك.",
+		"sms": "{organization}: تنتهي صلاحية بطاقتك بتاريخ {date} قبل الخصم القادم بتاريخ {next_date} "
+		"لتبرعك {frequency} لمشروع {project}. لمواصلة التبرع اشترك من جديد ببطاقة أخرى: {donate_url}",
 	},
 }
 
@@ -499,6 +501,10 @@ DETAIL_LABELS = {
 }
 
 
+# A donor who subscribes again is charged at once, so the warning only comes close to the next charge
+EXPIRY_WARNING_DAYS = 30
+
+
 def send_expiry_warnings():
 	"""
 	Warn donors whose card expires before their next charge, which would then fail and stop the
@@ -506,7 +512,10 @@ def send_expiry_warnings():
 	"""
 	subscriptions = frappe.get_all(
 		"Recurring Donation",
-		filters={"status": "Active", "next_charge_date": ("is", "set")},
+		filters={
+			"status": "Active",
+			"next_charge_date": ("<=", add_days(getdate(), EXPIRY_WARNING_DAYS)),
+		},
 		pluck="name",
 	)
 	summary = {"sent": [], "errors": []}

@@ -624,6 +624,15 @@ class TestExpiryWarnings(SchedulerTestCase):
 		self.assertEqual(len(emails), 1)
 		self.assertIn("expiring", emails[0]["subject"])
 
+	def test_the_warning_waits_until_the_next_charge_is_close(self):
+		expires = add_days(getdate(), 10)
+		subscription = self.with_card(add_days(getdate(), 340), token_expires_at=expires)
+
+		self.assertNotIn(subscription.name, self.run_job()["sent"])
+
+		subscription.db_set("next_charge_date", add_days(getdate(), 30))
+		self.assertIn(subscription.name, self.run_job()["sent"])
+
 	def test_a_new_expiry_date_is_warned_about_again(self):
 		subscription = self.with_card(add_days(getdate(), 20), token_expires_at=add_days(getdate(), 10))
 		self.run_job()
