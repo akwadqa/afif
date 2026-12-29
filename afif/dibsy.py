@@ -341,9 +341,13 @@ def map_status(dibsy_status):
 	return STATUS_MAP.get((dibsy_status or "").strip().lower())
 
 
-def _failure_reason(payment):
+def _failure_details(payment):
 	details = payment.get("details")
-	details = details if isinstance(details, dict) else {}
+	return details if isinstance(details, dict) else {}
+
+
+def _failure_reason(payment):
+	details = _failure_details(payment)
 	code = details.get("failureReason")
 	message = details.get("failureMessage")
 	if code and message:
@@ -378,6 +382,8 @@ def _apply_status(donation_name, payment):
 		donation.paid_at = now_datetime()
 	elif mapped == "Failed":
 		donation.failure_reason = _failure_reason(payment)
+		# Kept apart from the message, for the retry rules of recurring charges
+		donation.failure_code = _failure_details(payment).get("failureReason")
 
 	donation.save(ignore_permissions=True)
 	frappe.db.commit()

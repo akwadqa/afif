@@ -31,6 +31,7 @@
   "column_break_payment",
   "payment_method",
   "paid_at",
+  "failure_code",
   "failure_reason"
  ],
  "fields": [
@@ -200,6 +201,13 @@
    "search_index": 1
   },
   {
+   "description": "Dibsy failure reason code, e.g. insufficient_funds. api_error when Dibsy refused the request.",
+   "fieldname": "failure_code",
+   "fieldtype": "Data",
+   "label": "Failure Code",
+   "read_only": 1
+  },
+  {
    "fieldname": "failure_reason",
    "fieldtype": "Small Text",
    "label": "Failure Reason",
@@ -208,7 +216,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-29 12:00:00.000000",
+ "modified": "2026-12-29 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Donation",

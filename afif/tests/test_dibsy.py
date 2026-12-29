@@ -136,6 +136,15 @@ class TestApplyStatus(DibsyTestCase):
 			frappe.db.get_value("Donation", donation.name, "failure_reason"),
 			"insufficient_funds: There is an insufficient balance in your bank account.",
 		)
+		self.assertEqual(frappe.db.get_value("Donation", donation.name, "failure_code"), "insufficient_funds")
+
+	def test_expired_payment_has_no_failure_code(self):
+		donation = self.make_donation()
+
+		dibsy._apply_status(donation.name, dibsy_payment(donation.gateway_transaction_id, "expired"))
+
+		fields = ["payment_status", "failure_reason", "failure_code"]
+		self.assertEqual(frappe.db.get_value("Donation", donation.name, fields), ("Failed", "expired", None))
 
 
 class TestWebhook(DibsyTestCase):
@@ -369,6 +378,7 @@ class TestChargeRecurring(DibsyTestCase):
 		[charge] = self.charges(subscription)
 		self.assertEqual(charge.payment_status, "Failed")
 		self.assertIn("Invalid card token", charge.failure_reason)
+		self.assertEqual(frappe.db.get_value("Donation", charge.name, "failure_code"), "api_error")
 
 	def test_unknown_outcome_keeps_the_charge_pending(self):
 		subscription = self.make_subscription(status="Active")
