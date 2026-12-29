@@ -12,7 +12,7 @@ A failed recurring charge is retried on a fixed schedule. After too many failure
 - Permanent failures (expired or stolen card, per D7) skip the retries and set the subscription to `Failed` at once.
 - After `max_failed_attempts`, the subscription becomes `Failed`.
 - A success resets `failed_attempts` and resumes the normal cycle.
-- Issuer asks for authentication on a recurring charge (D5): treat it as a failure, and send the donor a link to save a new card.
+- The bank asks for 3-D Secure again on a later charge (documented, D5): the charge stays pending, and we send the donor Dibsy's checkout URL by email/SMS. If it expires unpaid, it counts as a failed attempt.
 - Card expiry: the daily job compares `card_expiry` and `token_expires_at` with `next_charge_date`. About 7 days before, it notifies the donor with a link to save a new card. Saving a new card (Vault, as in phase 1) replaces the token and voids the old one (`DELETE …/card-tokens/{tokenId}`).
 - A charge left `open` or `authorized` (D12) is re-checked with `GET /v2/payments/{id}` by the daily job, in case a webhook was missed.
 - Notifications (P7, P10): to the donor on a failed charge and when the subscription fails, with a link to update the card or donate again; to admin when the subscription fails.
