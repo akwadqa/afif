@@ -103,7 +103,7 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 				self.assertIn(subscription.name, second["skipped"])
 
 	def test_closed_project_stops_the_subscription_and_voids_the_token(self):
-		subscription = self.due_subscription()
+		subscription = self.due_subscription(language="en")
 		credit_donation(self.project.name, 10000)
 
 		summary = self.run_job()
@@ -358,9 +358,12 @@ class TestFailureNotices(SchedulerTestCase):
 			)
 		return donation, queue
 
-	def emails(self, subject_part):
+	def emails(self, subject_part, subscription=None):
 		return [
-			call.kwargs for call in self.sendmail.call_args_list if subject_part in call.kwargs["subject"]
+			call.kwargs
+			for call in self.sendmail.call_args_list
+			if subject_part in call.kwargs["subject"]
+			and (not subscription or call.kwargs.get("reference_name") == subscription.name)
 		]
 
 	def test_a_failed_charge_of_an_active_subscription_queues_a_notice(self):
@@ -433,7 +436,7 @@ class TestFailureNotices(SchedulerTestCase):
 		self.assertIn("https://pay.test/3ds", self.send_sms.call_args.kwargs["msg"])
 
 	def test_charge_now_step_up_also_reaches_the_donor(self):
-		subscription = self.due_subscription()
+		subscription = self.due_subscription(language="en")
 		response = {
 			"id": "pt_now",
 			"status": "open",
@@ -472,7 +475,7 @@ class TestExpiryWarnings(SchedulerTestCase):
 			return recurring.send_expiry_warnings()
 
 	def with_card(self, next_charge_date, card_expiry=None, token_expires_at=None):
-		subscription = self.due_subscription(next_charge_date)
+		subscription = self.due_subscription(next_charge_date, language="en")
 		subscription.db_set({"card_expiry": card_expiry, "token_expires_at": token_expires_at})
 		return subscription
 
@@ -599,7 +602,7 @@ class TestManageEndpoints(SchedulerTestCase):
 			self.assertEqual(response.message, responses[0].message)
 
 	def test_donor_cancels_once_with_an_optional_reason(self):
-		subscription = self.due_subscription()
+		subscription = self.due_subscription(language="en")
 
 		with patch.object(dibsy, "_delete", return_value=deleted()) as delete:
 			first = self.call(
