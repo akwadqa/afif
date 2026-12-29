@@ -188,6 +188,12 @@ scheduler_events = {
     "hourly": [
         "afif.dibsy.reconcile_pending_donations",
     ],
+    "cron": {
+        # 09:00 site time, so donors aren't messaged at midnight
+        "0 9 * * *": [
+            "afif.recurring.run_daily_jobs",
+        ],
+    },
 }
 
 
