@@ -275,6 +275,25 @@ class TestFailedCharges(RecurringTestCase):
 				self.assertEqual((subscription.status, subscription.failed_attempts), ("Active", 0))
 				self.assertEqual(subscription.next_charge_date, add_days(self.today, 1))
 
+	def test_a_failed_charge_before_the_due_date_keeps_the_schedule(self):
+		due = add_days(self.today, 12)
+		for code in ("insufficient_funds", "api_error"):
+			with self.subTest(code=code):
+				subscription = self.active()
+				subscription.db_set({"start_date": add_days(due, -30), "next_charge_date": due})
+
+				subscription = self.fail_charge(subscription, code)
+
+				self.assertEqual((subscription.status, subscription.failed_attempts), ("Active", 0))
+				self.assertEqual(subscription.next_charge_date, due)
+				self.assertIn(code, subscription.last_failure_reason)
+
+	def test_a_permanent_failure_before_the_due_date_still_ends_it(self):
+		subscription = self.active()
+		subscription.db_set("next_charge_date", add_days(self.today, 12))
+
+		self.assertEqual(self.fail_charge(subscription, "card_expired").status, "Failed")
+
 	def test_a_late_failure_for_an_older_charge_changes_nothing(self):
 		subscription = self.active()
 		older = self.first_charge(subscription)

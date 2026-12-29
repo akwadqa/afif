@@ -220,6 +220,10 @@ class RecurringDonation(Document):
 		if code in PERMANENT_FAILURES:
 			self.status = "Failed"
 			return "failed"
+		if not cint(self.failed_attempts) and getdate(self.next_charge_date) > getdate():
+			# Charge now, before the due date: a retry before that date wouldn't pay for the cycle, so
+			# the donor would be charged again on it. The scheduled charge is the next try.
+			return "retry"
 		if code in SERVER_FAILURES:
 			self.next_charge_date = add_days(getdate(), 1)
 			return "retry"
