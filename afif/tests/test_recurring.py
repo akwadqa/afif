@@ -54,7 +54,7 @@ class SchedulerTestCase(RecurringTestCase):
 
 
 class TestChargeDueSubscriptions(SchedulerTestCase):
-	def run_job(self, status="succeeded", post=None):
+	def run_job(self, status="succeeded", post=None, **kwargs):
 		def dibsy_post(path, payload):
 			return {"id": f"pt_{frappe.generate_hash(length=10)}", "status": status, "method": "creditcard"}
 
@@ -64,7 +64,7 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 			# The job rolls back a failed subscription; keep the test's own data
 			patch.object(frappe.db, "rollback"),
 		):
-			return recurring.charge_due_subscriptions()
+			return recurring.charge_due_subscriptions(**kwargs)
 
 	def test_charges_due_active_subscriptions_and_moves_the_date(self):
 		due = self.due_subscription()
@@ -155,6 +155,18 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		frappe.db.set_value("Donation Project", self.project.name, "published", 1)
 		self.run_job()
 		self.assertEqual(self.charges(subscription), [])
+
+	def test_skipped_subscriptions_leave_room_for_the_others(self):
+		waiting = self.due_subscription(add_days(getdate(), -500))
+		self.first_charge(waiting)
+		chargeable = self.due_subscription(add_days(getdate(), -499))
+		over_the_limit = self.due_subscription(add_days(getdate(), -498))
+
+		summary = self.run_job(limit=1)
+
+		self.assertIn(waiting.name, summary["skipped"])
+		self.assertEqual(summary["charged"], [chargeable.name])
+		self.assertEqual(self.charges(over_the_limit), [])
 
 	def test_our_own_account_error_pauses_the_run_and_costs_no_donor_anything(self):
 		from afif.tests.test_dibsy import http_error

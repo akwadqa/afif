@@ -37,6 +37,9 @@ def charge_due_subscriptions(limit=500):
 	Charge every Active subscription whose next charge date has come. One error doesn't stop the rest,
 	except when our Dibsy account is at fault: every charge would be refused, so the rest wait for the
 	next run.
+
+	`limit` counts charge attempts only. Skipped subscriptions keep their old date and come first, so
+	counting them could leave no room for the ones that can be charged.
 	"""
 	today = getdate()
 	names = frappe.get_all(
@@ -44,11 +47,12 @@ def charge_due_subscriptions(limit=500):
 		filters={"status": "Active", "next_charge_date": ("<=", today)},
 		pluck="name",
 		order_by="next_charge_date asc",
-		limit=frappe.utils.cint(limit),
 	)
 
-	summary = {"checked": len(names), "charged": [], "skipped": [], "stopped": [], "errors": []}
+	summary = {"due": len(names), "charged": [], "skipped": [], "stopped": [], "errors": []}
 	for name in names:
+		if len(summary["charged"]) + len(summary["errors"]) >= frappe.utils.cint(limit):
+			break
 		try:
 			result = _charge_due(name, today)
 			frappe.db.commit()
