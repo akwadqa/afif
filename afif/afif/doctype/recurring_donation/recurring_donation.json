@@ -1,0 +1,328 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "RD-.#####",
+ "creation": "2026-12-29 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "donation_section",
+  "donation_project",
+  "donation_program",
+  "column_break_amount",
+  "amount",
+  "currency",
+  "frequency",
+  "donor_section",
+  "is_anonymous",
+  "donor_name",
+  "donor_mobile",
+  "column_break_donor",
+  "donor_email",
+  "card_section",
+  "dibsy_customer_id",
+  "card_token",
+  "token_expires_at",
+  "column_break_card",
+  "card_scheme",
+  "card_last4",
+  "card_expiry",
+  "schedule_section",
+  "start_date",
+  "next_charge_date",
+  "last_charge_date",
+  "column_break_schedule",
+  "failed_attempts",
+  "last_failure_reason",
+  "reminder_sent_for",
+  "consent_section",
+  "consent_at",
+  "consent_ip",
+  "column_break_consent",
+  "consent_text",
+  "cancellation_section",
+  "cancelled_at",
+  "column_break_cancel",
+  "cancel_reason",
+  "manage_token"
+ ],
+ "fields": [
+  {
+   "default": "Pending Setup",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Pending Setup\nActive\nFailed\nCancelled",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "donation_section",
+   "fieldtype": "Section Break",
+   "label": "Donation"
+  },
+  {
+   "fieldname": "donation_project",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Donation Project",
+   "options": "Donation Project",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fetch_from": "donation_project.program",
+   "fieldname": "donation_program",
+   "fieldtype": "Link",
+   "label": "Donation Program",
+   "options": "Donation Program",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_amount",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount per Charge",
+   "options": "currency",
+   "reqd": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Data",
+   "label": "Currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "frequency",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Frequency",
+   "options": "Weekly\nMonthly\nAnnual",
+   "reqd": 1
+  },
+  {
+   "fieldname": "donor_section",
+   "fieldtype": "Section Break",
+   "label": "Donor"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_anonymous",
+   "fieldtype": "Check",
+   "label": "Benefactor"
+  },
+  {
+   "fieldname": "donor_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Donor Name",
+   "reqd": 1
+  },
+  {
+   "fieldname": "donor_mobile",
+   "fieldtype": "Data",
+   "label": "Donor Mobile"
+  },
+  {
+   "fieldname": "column_break_donor",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "donor_email",
+   "fieldtype": "Data",
+   "label": "Donor Email",
+   "options": "Email",
+   "reqd": 1
+  },
+  {
+   "fieldname": "card_section",
+   "fieldtype": "Section Break",
+   "label": "Card"
+  },
+  {
+   "fieldname": "dibsy_customer_id",
+   "fieldtype": "Data",
+   "label": "Dibsy Customer ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "card_token",
+   "fieldtype": "Password",
+   "label": "Card Token",
+   "read_only": 1
+  },
+  {
+   "fieldname": "token_expires_at",
+   "fieldtype": "Date",
+   "label": "Token Expires At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_card",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "card_scheme",
+   "fieldtype": "Data",
+   "label": "Card Scheme",
+   "read_only": 1
+  },
+  {
+   "fieldname": "card_last4",
+   "fieldtype": "Data",
+   "label": "Card Last 4 Digits",
+   "read_only": 1
+  },
+  {
+   "fieldname": "card_expiry",
+   "fieldtype": "Data",
+   "label": "Card Expiry (MM/YY)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Schedule"
+  },
+  {
+   "description": "Date of the first successful charge",
+   "fieldname": "start_date",
+   "fieldtype": "Date",
+   "label": "Start Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "next_charge_date",
+   "fieldtype": "Date",
+   "label": "Next Charge Date",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "last_charge_date",
+   "fieldtype": "Date",
+   "label": "Last Charge Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_schedule",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "failed_attempts",
+   "fieldtype": "Int",
+   "label": "Failed Attempts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_failure_reason",
+   "fieldtype": "Small Text",
+   "label": "Last Failure Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reminder_sent_for",
+   "fieldtype": "Date",
+   "label": "Reminder Sent For",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "consent_section",
+   "fieldtype": "Section Break",
+   "label": "Consent"
+  },
+  {
+   "fieldname": "consent_at",
+   "fieldtype": "Datetime",
+   "label": "Consent At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "consent_ip",
+   "fieldtype": "Data",
+   "label": "Consent IP",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_consent",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "consent_text",
+   "fieldtype": "Small Text",
+   "label": "Consent Text",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "cancellation_section",
+   "fieldtype": "Section Break",
+   "label": "Cancellation"
+  },
+  {
+   "fieldname": "cancelled_at",
+   "fieldtype": "Datetime",
+   "label": "Cancelled At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_cancel",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "cancel_reason",
+   "fieldtype": "Small Text",
+   "label": "Cancel Reason"
+  },
+  {
+   "fieldname": "manage_token",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Manage Token",
+   "read_only": 1,
+   "unique": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [
+  {
+   "link_doctype": "Donation",
+   "link_fieldname": "recurring_donation"
+  }
+ ],
+ "modified": "2026-12-29 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Afif",
+ "name": "Recurring Donation",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "show_title_field_in_link": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "donor_name",
+ "track_changes": 1
+}
