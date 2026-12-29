@@ -2,7 +2,7 @@
 
 | Phase | Status | Commits |
 |---|---|---|
-| 0. Payment status sync fixes | todo | |
+| 0. Payment status sync fixes | moved to branch `fix/dibsy-status-sync` (`spec/dibsy_status_sync`) | |
 | 1. Tracer bullet (manual charge) | todo | |
 | 2. Scheduling, cycles and reminders | todo | |
 | 3. Failed payments, retries and card expiry | todo | |

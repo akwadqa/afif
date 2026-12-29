@@ -1,5 +1,7 @@
 # Phase 0: Payment status sync fixes (existing one-off flow)
 
+> Delivered separately on branch `fix/dibsy-status-sync` (spec in `spec/dibsy_status_sync`), because it fixes the live one-off flow. This phase is done when that branch is merged.
+
 ## Goal
 
 A donation's status always catches up with Dibsy's, even when a webhook fails or is missed. Recurring charges rely on this, and it fixes donations stuck in `Pending` today.
