@@ -79,8 +79,14 @@ def _payment_payload(settings, donation):
 	"""The fields every Dibsy payment for a Donation carries, one-off or recurring."""
 	amount = flt(donation.amount)
 	organization = settings.get_organization()
-	program_title = frappe.db.get_value("Donation Program", donation.donation_program, "title") or donation.donation_program
-	project_title = frappe.db.get_value("Donation Project", donation.donation_project, "title") or donation.donation_project
+	program_title = (
+		frappe.db.get_value("Donation Program", donation.donation_program, "title")
+		or donation.donation_program
+	)
+	project_title = (
+		frappe.db.get_value("Donation Project", donation.donation_project, "title")
+		or donation.donation_project
+	)
 
 	return {
 		"amount": {
@@ -144,6 +150,160 @@ def create_payment(donation):
 	donation.db_set("gateway_transaction_id", payment_id, commit=True)
 
 	return {"payment_url": checkout_url, "gateway_transaction_id": payment_id}
+
+
+class RecurringChargeError(frappe.ValidationError):
+	"""Dibsy refused to create a recurring charge, so no money moved."""
+
+
+def create_customer(subscription):
+	"""Create the Dibsy customer that owns the subscription's card token, and store its id."""
+	payload = {
+		"name": subscription.donor_name,
+		"email": subscription.donor_email,
+		"metadata": {"recurringDonation": subscription.name},
+	}
+	if subscription.donor_mobile:
+		payload["phone"] = subscription.donor_mobile
+
+	try:
+		res = _post("/customers", payload)
+	except Exception:
+		frappe.log_error(
+			title=f"Dibsy create customer failed for {subscription.name}", message=frappe.get_traceback()
+		)
+		frappe.throw(_("Unable to start payment with Dibsy. Please try again shortly."))
+
+	customer_id = res.get("id")
+	if not customer_id:
+		frappe.log_error(
+			title=f"Dibsy create customer: missing id for {subscription.name}",
+			message=json.dumps(res, indent=2, default=str),
+		)
+		frappe.throw(_("Unable to start payment with Dibsy. Please try again shortly."))
+
+	subscription.db_set("dibsy_customer_id", customer_id)
+	return customer_id
+
+
+def _api_error_details(exc):
+	"""Dibsy's error body ({status, title, details, fieldName}) as one line for admins."""
+	try:
+		body = exc.response.json()
+	except Exception:
+		return str(exc)
+	parts = [body.get("title"), body.get("details")]
+	if body.get("fieldName"):
+		parts.append(f"field: {body['fieldName']}")
+	return ": ".join(str(p) for p in parts if p) or str(exc)
+
+
+def _is_client_error(exc):
+	status = getattr(getattr(exc, "response", None), "status_code", None) or 0
+	return 400 <= status < 500
+
+
+def charge_recurring(subscription):
+	"""
+	Charge a subscription's card token on demand: create its Donation, ask Dibsy for the payment,
+	and apply the status Dibsy answers with at once ("Always branch on status after every charge").
+
+	Returns {donation, reference_id, status, checkout_url}. The checkout URL is set when Dibsy
+	answers "open": the first charge (3-D Secure validates the token) or a step-up on a later one.
+	"""
+	settings = _settings()
+	_require_enabled(settings)
+
+	# Locked until commit, so two clicks (or a click and the scheduler) can't both charge
+	subscription = frappe.get_doc("Recurring Donation", subscription.name, for_update=True)
+	# A locking read sees charges committed by a request that held the lock before us
+	charges = frappe.get_all(
+		"Donation", filters={"recurring_donation": subscription.name}, pluck="payment_status", for_update=True
+	)
+	if "Pending" in charges:
+		frappe.throw(_("This recurring donation already has a charge waiting for its result."))
+	if subscription.status == "Pending Setup" and charges:
+		frappe.throw(
+			_("The first charge of this recurring donation did not succeed, so it can't be charged.")
+		)
+	if subscription.status not in ("Pending Setup", "Active"):
+		frappe.throw(_("Only an active recurring donation can be charged."))
+
+	card_token = subscription.get_password("card_token", raise_exception=False)
+	if not (subscription.dibsy_customer_id and card_token):
+		frappe.throw(_("This recurring donation has no Dibsy customer or card token."))
+
+	donation = frappe.get_doc(
+		{
+			"doctype": "Donation",
+			"donation_project": subscription.donation_project,
+			"amount": subscription.amount,
+			"donation_frequency": subscription.frequency,
+			"sequence_type": "recurring",
+			"recurring_donation": subscription.name,
+			"is_anonymous": subscription.is_anonymous,
+			"donor_name": subscription.donor_name,
+			"donor_mobile": subscription.donor_mobile,
+			"donor_email": subscription.donor_email,
+		}
+	).insert(ignore_permissions=True)
+	# The Donation must exist before Dibsy can send a webhook about it
+	frappe.db.commit()
+
+	payload = _payment_payload(settings, donation)
+	payload["method"] = "creditcard"
+	payload["sequenceType"] = "recurring"
+	payload["customerId"] = subscription.dibsy_customer_id
+	payload["cardToken"] = card_token
+	payload["metadata"]["recurringDonation"] = subscription.name
+
+	try:
+		res = _post("/payments", payload)
+	except Exception as exc:
+		frappe.log_error(
+			title=f"Dibsy recurring charge failed for {donation.name}", message=frappe.get_traceback()
+		)
+		if _is_client_error(exc):
+			# Dibsy validated and refused the request: no payment exists, so the charge is final
+			_apply_status(
+				donation.name,
+				{
+					"status": "failed",
+					"details": {"failureReason": "api_error", "failureMessage": _api_error_details(exc)},
+				},
+			)
+			frappe.throw(
+				_("The card could not be charged. Please try again with another card."), RecurringChargeError
+			)
+		# Timeout or Dibsy error: the payment may exist, so the Donation stays Pending for an admin to check
+		# and blocks further charges until then
+		frappe.throw(_("Unable to reach Dibsy. Please try again shortly."))
+
+	payment_id = res.get("id")
+	if not payment_id:
+		frappe.log_error(
+			title=f"Dibsy recurring charge: missing id for {donation.name}",
+			message=json.dumps(res, indent=2, default=str),
+		)
+		frappe.throw(_("Dibsy did not return a valid payment."))
+
+	donation.db_set("gateway_transaction_id", payment_id, commit=True)
+	status = (res.get("status") or "").strip().lower()
+	checkout_url = _checkout_url(res) if status == "open" else ""
+	if status != "open":
+		_apply_status(donation.name, res)
+
+	return {
+		"donation": donation.name,
+		"reference_id": donation.reference_id,
+		"status": status,
+		"checkout_url": checkout_url,
+		"redirect_url": payload["redirectUrl"],
+	}
+
+
+def list_card_tokens(customer_id):
+	return _get(f"/customers/{customer_id}/card-tokens").get("cardTokens") or []
 
 
 def fetch_payment(payment_id):

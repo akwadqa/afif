@@ -4,6 +4,7 @@
 from unittest.mock import Mock, patch
 
 import frappe
+import requests
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime, random_string
 
@@ -47,6 +48,35 @@ class DibsyTestCase(FrappeTestCase):
 		if payment_status != "Pending":
 			donation.db_set("payment_status", payment_status)
 		return donation
+
+	def enable_dibsy(self):
+		for field, value in {
+			"is_enabled": 1,
+			"enable_recurring": 1,
+			"environment": "Test",
+			"test_public_key": "pk_test_123",
+			"success_url": "https://afif.test/donation/success",
+		}.items():
+			frappe.db.set_single_value("Dibsy Settings", field, value)
+
+	def make_subscription(self, status="Pending Setup", **values):
+		subscription = frappe.get_doc(
+			{
+				"doctype": "Recurring Donation",
+				"donation_project": self.project.name,
+				"amount": 50,
+				"frequency": "Monthly",
+				"donor_name": "Test Donor",
+				"donor_email": "donor@example.com",
+				"donor_mobile": "55512345",
+				"card_token": "tk_test_token",
+				"dibsy_customer_id": "ct_test_customer",
+				**values,
+			}
+		).insert(ignore_permissions=True)
+		if status != "Pending Setup":
+			subscription.db_set("status", status)
+		return subscription
 
 	def donated_amount(self):
 		return frappe.db.get_value("Donation Project", self.project.name, "donated_amount") or 0
@@ -214,3 +244,187 @@ class TestReconcilePendingDonations(DibsyTestCase):
 
 		self.assertIn(broken.name, summary["errors"])
 		self.assertEqual(self.status_of(paid), "Paid")
+
+
+def http_error(status_code, body):
+	return requests.HTTPError(response=Mock(status_code=status_code, json=Mock(return_value=body)))
+
+
+class TestCreateCustomer(DibsyTestCase):
+	def test_sends_donor_details_and_stores_customer_id(self):
+		subscription = self.make_subscription(dibsy_customer_id=None)
+
+		with patch.object(dibsy, "_post", return_value={"id": "ct_new", "resource": "customer"}) as post:
+			dibsy.create_customer(subscription)
+
+		path, payload = post.call_args.args
+		self.assertEqual(path, "/customers")
+		self.assertEqual(payload["name"], "Test Donor")
+		self.assertEqual(payload["email"], "donor@example.com")
+		self.assertEqual(payload["phone"], "+97455512345")
+		self.assertEqual(payload["metadata"], {"recurringDonation": subscription.name})
+		self.assertEqual(
+			frappe.db.get_value("Recurring Donation", subscription.name, "dibsy_customer_id"), "ct_new"
+		)
+
+
+class TestChargeRecurring(DibsyTestCase):
+	def setUp(self):
+		super().setUp()
+		self.enable_dibsy()
+
+	def charge(self, subscription, response):
+		mock = {"side_effect": response} if isinstance(response, Exception) else {"return_value": response}
+		with patch.object(dibsy, "_post", **mock) as post:
+			self.last_post = post
+			return dibsy.charge_recurring(subscription), post
+
+	def charges(self, subscription):
+		return frappe.get_all(
+			"Donation",
+			filters={"recurring_donation": subscription.name},
+			fields=["name", "payment_status", "sequence_type", "gateway_transaction_id", "failure_reason"],
+		)
+
+	def test_sends_the_documented_on_demand_fields(self):
+		subscription = self.make_subscription()
+
+		result, post = self.charge(
+			subscription,
+			{"id": "pt_first", "status": "open", "_links": {"checkout": {"href": "https://pay.test/3ds"}}},
+		)
+
+		path, payload = post.call_args.args
+		self.assertEqual(path, "/payments")
+		self.assertEqual(payload["method"], "creditcard")
+		self.assertEqual(payload["sequenceType"], "recurring")
+		self.assertEqual(payload["customerId"], "ct_test_customer")
+		self.assertEqual(payload["cardToken"], "tk_test_token")
+		self.assertEqual(payload["amount"], {"value": "50.00", "currency": "QAR"})
+		self.assertTrue(payload["description"])
+		self.assertTrue(payload["redirectUrl"].startswith("https://afif.test/donation/success?ref="))
+		self.assertTrue(payload["webhookUrl"].endswith("/api/method/afif.dibsy.dibsy_webhook"))
+		self.assertEqual(payload["metadata"]["recurringDonation"], subscription.name)
+		self.assertEqual(payload["metadata"]["donation"], result["donation"])
+
+	def test_open_charge_returns_checkout_and_stays_pending(self):
+		subscription = self.make_subscription()
+
+		result, _post = self.charge(
+			subscription,
+			{"id": "pt_first", "status": "open", "_links": {"checkout": {"href": "https://pay.test/3ds"}}},
+		)
+
+		self.assertEqual(result["checkout_url"], "https://pay.test/3ds")
+		[charge] = self.charges(subscription)
+		self.assertEqual(
+			(charge.payment_status, charge.sequence_type, charge.gateway_transaction_id),
+			("Pending", "recurring", "pt_first"),
+		)
+
+	def test_succeeded_charge_is_paid_at_once(self):
+		subscription = self.make_subscription(status="Active")
+
+		result, _post = self.charge(
+			subscription, {"id": "pt_later", "status": "succeeded", "method": "creditcard"}
+		)
+
+		self.assertEqual(result["checkout_url"], "")
+		self.assertEqual(self.charges(subscription)[0].payment_status, "Paid")
+		self.assertEqual(self.donated_amount(), 50)
+
+	def test_failed_charge_stores_the_reason(self):
+		subscription = self.make_subscription(status="Active")
+
+		self.charge(
+			subscription,
+			{
+				"id": "pt_later",
+				"status": "failed",
+				"details": {"failureReason": "insufficient_funds", "failureMessage": "No balance."},
+			},
+		)
+
+		[charge] = self.charges(subscription)
+		self.assertEqual(charge.payment_status, "Failed")
+		self.assertEqual(charge.failure_reason, "insufficient_funds: No balance.")
+
+	def test_refused_request_fails_the_charge(self):
+		subscription = self.make_subscription(status="Active")
+
+		with self.assertRaises(dibsy.RecurringChargeError):
+			self.charge(
+				subscription,
+				http_error(
+					422,
+					{
+						"status": 422,
+						"title": "Unprocessable Entity",
+						"details": "Invalid card token",
+						"fieldName": "cardToken",
+					},
+				),
+			)
+
+		[charge] = self.charges(subscription)
+		self.assertEqual(charge.payment_status, "Failed")
+		self.assertIn("Invalid card token", charge.failure_reason)
+
+	def test_unknown_outcome_keeps_the_charge_pending(self):
+		subscription = self.make_subscription(status="Active")
+
+		with self.assertRaises(frappe.ValidationError):
+			self.charge(subscription, requests.Timeout("read timed out"))
+
+		self.assertEqual(self.charges(subscription)[0].payment_status, "Pending")
+
+	def test_no_second_charge_while_one_is_pending(self):
+		subscription = self.make_subscription(status="Active")
+		self.charge(
+			subscription,
+			{"id": "pt_one", "status": "open", "_links": {"checkout": {"href": "https://pay.test/3ds"}}},
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			self.charge(subscription, {"id": "pt_two", "status": "succeeded"})
+
+		self.last_post.assert_not_called()
+		self.assertEqual(len(self.charges(subscription)), 1)
+
+	def test_setup_with_a_failed_first_charge_is_never_charged(self):
+		subscription = self.make_subscription()
+		self.charge(subscription, {"id": "pt_first", "status": "failed"})
+
+		with self.assertRaises(frappe.ValidationError):
+			self.charge(subscription, {"id": "pt_again", "status": "succeeded"})
+
+		self.last_post.assert_not_called()
+
+	def test_cancelled_and_failed_subscriptions_are_not_charged(self):
+		for status in ("Cancelled", "Failed"):
+			with self.subTest(status=status):
+				subscription = self.make_subscription(status=status)
+
+				with self.assertRaises(frappe.ValidationError):
+					self.charge(subscription, {"id": "pt_x", "status": "succeeded"})
+
+				self.last_post.assert_not_called()
+
+
+class TestCheckoutPayment(DibsyTestCase):
+	def test_one_off_checkout_payload_is_unchanged(self):
+		self.enable_dibsy()
+		donation = self.make_donation()
+
+		with patch.object(
+			dibsy,
+			"_post",
+			return_value={"id": "pt_one", "_links": {"checkout": {"href": "https://pay.test"}}},
+		) as post:
+			result = dibsy.create_payment(donation)
+
+		payload = post.call_args.args[1]
+		self.assertEqual(result["payment_url"], "https://pay.test")
+		for recurring_field in ("method", "sequenceType", "customerId", "cardToken"):
+			self.assertNotIn(recurring_field, payload)
+		self.assertNotIn("recurringDonation", payload["metadata"])
