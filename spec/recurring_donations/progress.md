@@ -42,6 +42,8 @@
 - 2026-12-29 (phase 4): the page shows the site language the donor picked, not the subscription's `language`; the project title comes back in that language. A `Failed` subscription shows a "Donate again" link to `/donate`.
 - 2026-12-29 (phase 4): Donation Report: `Weekly` added to the frequency filter (`Daily` kept last, for older donations). The Donation list's report shortcut forwards the two new filters.
 - 2026-12-29 (phase 4): `vite.config.js` excludes `e2e/` from vitest. The e2e serves the built SPA with a small Node server (`e2e/serve.mjs`) that mimics Frappe's `/assets/afif/frontend` paths, so it runs without a bench. Build into a bench-like copy and pass its folder as `E2E_DIST`, so the tracked `afif/public/frontend` isn't overwritten.
+- 2026-12-29 (review of PR #18): the phase 1 deviation on timeouts is replaced. The webhook now finds a charge whose payment id was never received by `metadata.donation`, so it fetches unknown payments from Dibsy too, and acknowledges them only on a `404`. A `408` counts as a timeout, not as a refusal. Charges still without a payment id after an hour are emailed to the alert role every day (`alert_unconfirmed_charges`), and **Link Dibsy payment** on the Donation settles one by its payment id.
+- 2026-12-29 (review of PR #18): reconciling these charges from `GET /customers/{id}/payments` was left out, because the shape of that answer isn't in our notes.
 
 ## Verification (phase 1)
 
@@ -73,6 +75,12 @@
 - Frontend: `vitest run` passes (12 files, 108 tests, including 6 for `recurringApi.js`). `vite build` passes in a bench-like copy. Biome is clean on the new files; `router.js`, `translations.js`, `vite.config.js`, `donation_report.js` and `donation_list.js` report the same errors as before the change.
 - Playwright (`yarn e2e`, Chromium, against the built SPA with mocked API routes): 6 tests pass: view and cancel with a reason, keep without a request, unknown link, "Complete payment" redirects to the payment URL, a refused payment shows the error and the new state, Arabic RTL by default. The page was also checked by screenshot in Arabic and English.
 - Not verified: bench tests, the endpoints and the `/recurring/<token>` route on a real site (needs `bench restart` and `yarn build`), the token void on the Dibsy test environment, and email and SMS delivery (checked at the end of all phases).
+
+## Verification (review fixes)
+
+- The repo's test files for `dibsy`, `recurring` and `Recurring Donation` were run with the real controllers on an in-memory stand-in for Frappe, **not on a bench**: 113 of 122 pass, including all the new ones. Each fix was reverted, and its tests failed.
+- The 9 others also fail without these fixes. 4 need the query builder, which the stand-in doesn't have. 5 are mistakes in the tests: `test_a_step_up_sends_the_checkout_link` and `test_charge_now_step_up_also_reaches_the_donor` pass an argument `emails()` doesn't take, and `test_closed_project_stops_the_subscription_and_voids_the_token`, `test_warns_once_when_the_card_expires_before_the_next_charge` and `test_donor_cancels_once_with_an_optional_reason` expect English text for a subscription in Arabic.
+- Not verified: that Dibsy returns `metadata` when a payment is fetched, which finding a lost charge depends on, and the Desk button.
 
 ## Open issues
 
