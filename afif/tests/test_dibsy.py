@@ -107,6 +107,26 @@ class TestApplyStatus(DibsyTestCase):
 			"insufficient_funds: There is an insufficient balance in your bank account.",
 		)
 
+	def test_a_payment_of_another_donation_changes_nothing(self):
+		donation = self.make_donation()
+		other = self.make_donation()
+		own_id = donation.gateway_transaction_id
+
+		for payment in (
+			dibsy_payment(other.gateway_transaction_id, "succeeded"),
+			dibsy_payment(own_id, "succeeded", metadata={"donation": other.name}),
+		):
+			with self.subTest(payment=payment):
+				dibsy._apply_status(donation.name, payment)
+
+				self.assertEqual(self.status_of(donation), "Pending")
+				self.assertEqual(self.donated_amount(), 0)
+
+		dibsy._apply_status(
+			donation.name, dibsy_payment(own_id, "succeeded", metadata={"donation": donation.name})
+		)
+		self.assertEqual(self.status_of(donation), "Paid")
+
 
 class TestWebhook(DibsyTestCase):
 	def call_webhook(self, payload):
@@ -131,6 +151,33 @@ class TestWebhook(DibsyTestCase):
 			self.assertEqual(self.call_webhook({"resource": "payment-link", "id": "pl_x"}), "OK")
 
 		fetch.assert_not_called()
+
+	def test_an_id_that_is_not_a_plain_payment_id_is_ignored(self):
+		"""A list acts as a filter operator and "/../" changes the fetched payment: both must stop here."""
+		victim = self.make_donation(amount=5000)
+		paid = dibsy_payment("pt_mine", "succeeded")
+
+		with patch.object(dibsy, "fetch_payment", return_value=paid) as fetch:
+			for payment_id in (
+				["in", [victim.gateway_transaction_id, "/../pt_mine?"]],
+				["!=", "/../pt_mine?"],
+				{"like": "pt_%"},
+				"x/../pt_mine",
+				"pt_mine?",
+				"pt_mine\n",
+				12345,
+				"",
+				None,
+			):
+				with self.subTest(payment_id=payment_id):
+					self.assertEqual(self.call_webhook({"resource": "payment", "id": payment_id}), "OK")
+
+		self.assertEqual(self.status_of(victim), "Pending")
+		self.assertEqual(self.donated_amount(), 0)
+		fetch.assert_not_called()
+
+	def test_a_body_that_is_not_an_object_is_acknowledged(self):
+		self.assertEqual(self.call_webhook(["not", "an", "object"]), "OK")
 
 	def test_webhook_applies_fetched_status(self):
 		donation = self.make_donation()

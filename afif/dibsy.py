@@ -14,6 +14,7 @@ as paid - only our own authenticated GET to Dibsy can do that.
 """
 
 import json
+import re
 
 import frappe
 from frappe import _
@@ -38,6 +39,10 @@ STATUS_MAP = {
 	"authorized": "Pending",
 	"on hold": "Pending",
 }
+
+# The webhook is open to guests and its id goes into a database filter and a Dibsy URL, so only a plain
+# id is accepted: a list would act as a filter operator, and "/../" would fetch a different payment
+PAYMENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,140}")
 
 
 def _settings():
@@ -155,6 +160,24 @@ def _failure_reason(payment):
 	return code or message or payment.get("status") or _("Payment failed")
 
 
+def _is_payment_id(value):
+	return isinstance(value, str) and bool(PAYMENT_ID_PATTERN.fullmatch(value))
+
+
+def _payment_donation(payment):
+	"""The Donation name we sent to Dibsy in the payment's metadata, or None."""
+	metadata = payment.get("metadata")
+	return metadata.get("donation") if isinstance(metadata, dict) else None
+
+
+def _belongs_to(payment, donation):
+	"""Whether this is the payment created for this Donation, so another payment can't decide its status."""
+	payment_id = payment.get("id")
+	if payment_id and payment_id != donation.gateway_transaction_id:
+		return False
+	return _payment_donation(payment) in (None, donation.name)
+
+
 def _apply_status(donation_name, payment):
 	"""
 	Write a Dibsy payment's status onto its Donation. The row is locked first, so a webhook,
@@ -163,6 +186,13 @@ def _apply_status(donation_name, payment):
 	donation = frappe.get_doc("Donation", donation_name, for_update=True)
 	if donation.payment_status == "Paid":
 		# Already finalized - never re-credit or downgrade a completed donation.
+		return donation
+
+	if not _belongs_to(payment, donation):
+		frappe.log_error(
+			title=f"Dibsy payment does not belong to {donation.name}",
+			message=json.dumps(payment, indent=2, default=str),
+		)
 		return donation
 
 	dibsy_status = payment.get("status")
@@ -200,9 +230,11 @@ def dibsy_webhook():
 	recover from (Dibsy unreachable, a save error) is re-raised instead of
 	answered with OK. Requests a retry can't fix are acknowledged.
 	"""
-	payload = frappe.request.get_json(silent=True) or {}
+	payload = frappe.request.get_json(silent=True)
+	if not isinstance(payload, dict) or payload.get("resource", "payment") != "payment":
+		return "OK"
 	payment_id = payload.get("id")
-	if not payment_id or payload.get("resource", "payment") != "payment":
+	if not _is_payment_id(payment_id):
 		return "OK"
 
 	donation_name = frappe.db.get_value("Donation", {"gateway_transaction_id": payment_id}, "name")
