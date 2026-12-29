@@ -18,13 +18,11 @@
   "test_merchant_id",
   "test_api_key",
   "test_secret_key",
-  "test_public_key",
   "production_section",
   "production_api_base_url",
   "production_merchant_id",
   "production_api_key",
   "production_secret_key",
-  "production_public_key",
   "redirect_section",
   "success_url",
   "failure_url",
@@ -112,6 +110,7 @@
    "label": "Test Merchant ID"
   },
   {
+   "description": "Dibsy public key, used by the Dibsy.JS card form for recurring donations.",
    "fieldname": "test_api_key",
    "fieldtype": "Password",
    "label": "Test API Key"
@@ -120,12 +119,6 @@
    "fieldname": "test_secret_key",
    "fieldtype": "Password",
    "label": "Test Secret Key"
-  },
-  {
-   "description": "Used by the Dibsy.JS card form for recurring donations. It is public by design.",
-   "fieldname": "test_public_key",
-   "fieldtype": "Data",
-   "label": "Test Public Key"
   },
   {
    "depends_on": "eval:doc.environment=='Production'",
@@ -144,6 +137,7 @@
    "label": "Production Merchant ID"
   },
   {
+   "description": "Dibsy public key, used by the Dibsy.JS card form for recurring donations.",
    "fieldname": "production_api_key",
    "fieldtype": "Password",
    "label": "Production API Key"
@@ -152,12 +146,6 @@
    "fieldname": "production_secret_key",
    "fieldtype": "Password",
    "label": "Production Secret Key"
-  },
-  {
-   "description": "Used by the Dibsy.JS card form for recurring donations. It is public by design.",
-   "fieldname": "production_public_key",
-   "fieldtype": "Data",
-   "label": "Production Public Key"
   },
   {
    "collapsible": 1,
@@ -247,7 +235,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-29 14:00:00.000000",
+ "modified": "2026-12-29 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Dibsy Settings",

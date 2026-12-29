@@ -28,7 +28,9 @@ class DibsySettings(Document):
 		return key
 
 	def get_public_key(self):
-		return ((self.production_public_key if self.is_live() else self.test_public_key) or "").strip()
+		"""The Dibsy.JS public key, kept in the API key fields. Public by design: the card form needs it."""
+		fieldname = "production_api_key" if self.is_live() else "test_api_key"
+		return (self.get_password(fieldname, raise_exception=False) or "").strip()
 
 	def is_recurring_enabled(self):
 		return bool(int(self.is_enabled or 0) and int(self.enable_recurring or 0) and self.get_public_key())

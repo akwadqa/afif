@@ -7,6 +7,7 @@ import frappe
 import requests
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_to_date, now_datetime, random_string
+from frappe.utils.password import set_encrypted_password
 
 from afif import dibsy
 
@@ -54,10 +55,10 @@ class DibsyTestCase(FrappeTestCase):
 			"is_enabled": 1,
 			"enable_recurring": 1,
 			"environment": "Test",
-			"test_public_key": "pk_test_123",
 			"success_url": "https://afif.test/donation/success",
 		}.items():
 			frappe.db.set_single_value("Dibsy Settings", field, value)
+		set_encrypted_password("Dibsy Settings", "Dibsy Settings", "pk_test_123", "test_api_key")
 
 	def make_subscription(self, status="Pending Setup", **values):
 		subscription = frappe.get_doc(
