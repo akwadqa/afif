@@ -254,6 +254,23 @@ class TestUnconfirmedCharges(SchedulerTestCase):
 			self.assertNotIn(old.name, recurring.alert_unconfirmed_charges())
 
 
+class TestDuplicatedDonation(SchedulerTestCase):
+	def test_a_copy_of_a_paid_charge_credits_nothing(self):
+		subscription = self.due_subscription()
+		charge = self.first_charge(subscription)
+		self.webhook_status(charge, "succeeded")
+		before = self.subscription(subscription)
+
+		copy = frappe.copy_doc(frappe.get_doc("Donation", charge.name))
+		copy.insert()
+
+		self.assertEqual((copy.payment_status, copy.sequence_type), ("Pending", "oneoff"))
+		for field in ("recurring_donation", "gateway_transaction_id", "paid_at"):
+			self.assertFalse(copy.get(field))
+		self.assertEqual(self.donated_amount(), 50)
+		self.assertEqual(self.subscription(subscription).next_charge_date, before.next_charge_date)
+
+
 class TestReceipts(SchedulerTestCase):
 	def test_paid_charge_queues_a_receipt_and_failed_one_does_not(self):
 		for status, queued in (("succeeded", True), ("failed", False)):
