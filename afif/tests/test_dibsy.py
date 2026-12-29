@@ -31,6 +31,8 @@ class DibsyTestCase(FrappeTestCase):
 				"doctype": "Donation Project",
 				"program": program.name,
 				"title": f"Project {random_string(6)}",
+				"image": "/files/test-project.png",
+				"location": "inside_qatar",
 				"published": 1,
 				"required_amount": 10000,
 			}
