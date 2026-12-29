@@ -200,6 +200,8 @@ const errorMessage = ref('')
 const recurringConsent = ref(false)
 const cardForm = ref(null)
 const isTokenizing = ref(false)
+// Changes when the dialog closes, so a submission still waiting for its card token is dropped
+let submission = 0
 
 const frequencyOptions = ['One-Time', ...RECURRING_FREQUENCIES].map((value) => ({
   value,
@@ -223,6 +225,7 @@ const donorForm = reactive({
 })
 
 function resetForm() {
+  submission += 1
   donationAmount.value = 0
   isCustomAmount.value = !presetAmounts.value.length
   donationFrequency.value = 'One-Time'
@@ -323,20 +326,23 @@ async function submitDonation() {
     ...donorPayload(donorForm),
   }
   if (isRecurring.value) {
+    // Read before the wait: what is sent must be what the donor saw and agreed to
+    Object.assign(payload, {
+      frequency: donationFrequency.value,
+      consent: 1,
+      consent_text: consentText.value,
+      lang: currentLang.value,
+    })
+    const currentSubmission = submission
     isTokenizing.value = true
     try {
       const { token, error } = await cardForm.value.getToken()
+      if (submission !== currentSubmission) return
       if (error) {
         errorMessage.value = error
         return
       }
-      Object.assign(payload, {
-        frequency: donationFrequency.value,
-        card_token: token,
-        consent: 1,
-        consent_text: consentText.value,
-        lang: currentLang.value,
-      })
+      payload.card_token = token
     } finally {
       isTokenizing.value = false
     }
