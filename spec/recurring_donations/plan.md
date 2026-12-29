@@ -156,7 +156,7 @@ These affect one-off donations today. Recurring donations depend on them being f
 | Field | Type | Notes |
 |---|---|---|
 | `enable_recurring` | Check | feature switch |
-| `test_public_key`, `production_public_key` | Data | for Dibsy.JS |
+| `test_api_key`, `production_api_key` (existing) | Password | the Dibsy.JS public key; the `*_public_key` fields added in phase 1 were removed in phase 4 |
 | `max_failed_attempts` | Int | default 3 |
 | `retry_after_days` | Data | default `1,3` |
 | `reminder_days_monthly`, `reminder_days_weekly` | Int | defaults 3 and 1; the monthly value also applies to annual; 0 turns reminders off |
