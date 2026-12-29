@@ -16,6 +16,7 @@ declare module 'vue' {
     AttachmentsCard: typeof import('./src/components/registration/AttachmentsCard.vue')['default']
     BeneficiaryRegistration: typeof import('./src/components/registration/BeneficiaryRegistration.vue')['default']
     BeneficiaryRequest: typeof import('./src/components/request/BeneficiaryRequest.vue')['default']
+    DibsyCardForm: typeof import('./src/components/donation/DibsyCardForm.vue')['default']
     DonationDialog: typeof import('./src/components/donation/DonationDialog.vue')['default']
     DonationForm: typeof import('./src/components/donation/DonationForm.vue')['default']
     DonationProjectCard: typeof import('./src/components/donation/DonationProjectCard.vue')['default']
