@@ -61,3 +61,16 @@ export function loadProjectDetail({ slug, name }, lang) {
 		},
 	)
 }
+
+// Whether recurring donations are offered, and the Dibsy.JS public key; loaded once per page load
+export const recurringConfig = createResource({
+	url: "afif.donation_api.get_recurring_config",
+	method: "GET",
+})
+
+export function loadRecurringConfig() {
+	if (recurringConfig.data || recurringConfig.loading) return
+	recurringConfig.submit()
+}
+
+export const RECURRING_FREQUENCIES = ["Weekly", "Monthly", "Annual"]

@@ -32,3 +32,11 @@ export function donorPayload({ isAnonymous, fullName, phone, email }) {
     donor_email: (email || '').trim() || null,
   }
 }
+
+// Extra rules for a recurring donation: Dibsy needs a name and email for the customer that owns
+// the saved card, even for a benefactor, and the donor must agree to the recurring charges.
+export function validateRecurring({ fullName, email, consent }) {
+  if (!(fullName || '').trim() || !(email || '').trim()) return 'donation.recurring.nameEmailRequired'
+  if (!consent) return 'donation.recurring.consentRequired'
+  return ''
+}
