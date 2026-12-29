@@ -435,6 +435,18 @@ class TestChargeReminders(SchedulerTestCase):
 		self.assertIn(getdate(charge_date).strftime("%d/%m/%Y"), sms)
 		self.assertIn(f"/recurring/{subscription.manage_token}", sms)
 
+	def test_the_patch_turns_reminders_on_where_they_were_never_set(self):
+		from afif.patches.set_recurring_reminder_days import execute
+
+		settings = {"reminder_days_monthly": None, "reminder_days_weekly": "0"}
+		with (
+			patch.object(frappe.db, "get_singles_dict", return_value=settings),
+			patch.object(frappe.db, "set_single_value") as set_value,
+		):
+			execute()
+
+		set_value.assert_called_once_with("Dibsy Settings", "reminder_days_monthly", 3)
+
 	def test_zero_days_turns_reminders_off(self):
 		frappe.db.set_single_value("Dibsy Settings", {"reminder_days_monthly": 0, "reminder_days_weekly": 0})
 		subscription = self.due_subscription(add_days(getdate(), 1))
