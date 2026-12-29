@@ -7,6 +7,7 @@ from frappe.rate_limiter import rate_limit
 
 from afif import dibsy
 from afif.afif.doctype.donation_project.donation_project import get_open_project
+from afif.afif.doctype.recurring_donation.recurring_donation import RECURRING_FREQUENCIES
 from afif.donation_order import get_program_positions, get_project_positions, sort_by_position
 
 
@@ -207,10 +208,34 @@ def get_project_detail(project_name=None, lang=None, slug=None):
 @frappe.whitelist(allow_guest=True)
 @rate_limit(limit=10, seconds=60 * 60)
 def create_donation(
-	donation_project, amount, donor_name=None, donor_mobile=None, donor_email=None, is_anonymous=0
+	donation_project,
+	amount,
+	donor_name=None,
+	donor_mobile=None,
+	donor_email=None,
+	is_anonymous=0,
+	frequency=None,
+	card_token=None,
+	consent=0,
+	consent_text=None,
 ):
 	amount = frappe.utils.flt(amount)
 	project = get_open_project(donation_project, amount)
+
+	frequency = frequency or "One-Time"
+	if frequency != "One-Time":
+		return _create_recurring_donation(
+			project,
+			amount,
+			frequency,
+			donor_name=donor_name,
+			donor_mobile=donor_mobile,
+			donor_email=donor_email,
+			is_anonymous=is_anonymous,
+			card_token=card_token,
+			consent=consent,
+			consent_text=consent_text,
+		)
 
 	donation = frappe.get_doc({
 		"doctype": "Donation",
@@ -233,6 +258,76 @@ def create_donation(
 		"currency": donation.currency,
 		"payment_url": checkout["payment_url"],
 	}
+
+
+def _create_recurring_donation(project, amount, frequency, *, card_token, consent, consent_text, **donor):
+	"""
+	Create the subscription and its Dibsy customer, then make the first charge in the same request,
+	because a new card token is only valid for 15 minutes. The donor completes 3-D Secure on the
+	returned URL; the subscription only becomes Active once that charge succeeds.
+	"""
+	if frequency not in RECURRING_FREQUENCIES:
+		frappe.throw(_("Unsupported donation frequency"))
+	if not frappe.get_single("Dibsy Settings").is_recurring_enabled():
+		frappe.throw(_("Recurring donations are not available right now."))
+	# Dibsy requires a name and an email for the customer that owns the card token
+	if not (donor["donor_name"] or "").strip() or not (donor["donor_email"] or "").strip():
+		frappe.throw(_("Please enter your name and email for a recurring donation."), frappe.MandatoryError)
+	card_token = (card_token or "").strip()
+	if not card_token:
+		frappe.throw(_("Please enter your card details."), frappe.MandatoryError)
+	consent_text = (consent_text or "").strip()
+	if not frappe.utils.cint(consent) or not consent_text:
+		frappe.throw(_("Please agree to the recurring charges to continue."), frappe.MandatoryError)
+
+	subscription = frappe.get_doc(
+		{
+			"doctype": "Recurring Donation",
+			"donation_project": project.name,
+			"amount": amount,
+			"frequency": frequency,
+			"is_anonymous": frappe.utils.cint(donor["is_anonymous"]),
+			"donor_name": donor["donor_name"],
+			"donor_mobile": donor["donor_mobile"],
+			"donor_email": donor["donor_email"],
+			"card_token": card_token,
+			"consent_at": frappe.utils.now_datetime(),
+			"consent_ip": getattr(frappe.local, "request_ip", None),
+			"consent_text": consent_text[:2000],
+		}
+	).insert(ignore_permissions=True)
+	frappe.db.commit()
+
+	dibsy.create_customer(subscription)
+	frappe.db.commit()
+
+	charge = dibsy.charge_recurring(subscription)
+	if charge["status"] == "open":
+		payment_url = charge["checkout_url"]
+	elif charge["status"] == "failed":
+		frappe.throw(
+			_("The card could not be charged. Please try again with another card."),
+			dibsy.RecurringChargeError,
+		)
+	else:
+		# Charged without 3-D Secure: the success page shows the result
+		payment_url = charge["redirect_url"]
+
+	return {
+		"reference_id": charge["reference_id"],
+		"amount": amount,
+		"currency": subscription.currency,
+		"payment_url": payment_url,
+	}
+
+
+@frappe.whitelist(allow_guest=True)
+def get_recurring_config():
+	"""Whether the donation form offers recurring donations, and the public key Dibsy.JS needs."""
+	settings = frappe.get_single("Dibsy Settings")
+	if not settings.is_recurring_enabled():
+		return {"enabled": False}
+	return {"enabled": True, "public_key": settings.get_public_key()}
 
 
 @frappe.whitelist(allow_guest=True)

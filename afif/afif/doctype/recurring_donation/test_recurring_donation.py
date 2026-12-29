@@ -155,3 +155,117 @@ class TestChargeNow(RecurringTestCase):
 
 		with self.assertRaises(frappe.PermissionError):
 			self.charge_now(subscription)
+
+
+class TestCreateRecurringDonation(RecurringTestCase):
+	def dibsy_post(self, path, payload):
+		self.requests.append((path, payload))
+		if path == "/customers":
+			return {"id": "ct_created", "resource": "customer"}
+		return {"id": "pt_first", "status": "open", "_links": {"checkout": {"href": "https://pay.test/3ds"}}}
+
+	def create(self, **overrides):
+		from afif.donation_api import create_donation
+
+		values = {
+			"donation_project": self.project.name,
+			"amount": 50,
+			"donor_name": "Test Donor",
+			"donor_mobile": "55512345",
+			"donor_email": "donor@example.com",
+			"frequency": "Monthly",
+			"card_token": "tk_new_token",
+			"consent": 1,
+			"consent_text": "I agree to be charged 50 QAR every month until I cancel.",
+			**overrides,
+		}
+		self.requests = []
+		with patch.object(dibsy, "_post", side_effect=self.dibsy_post):
+			return create_donation(**values)
+
+	def subscriptions(self):
+		return frappe.get_all(
+			"Recurring Donation",
+			filters={"donation_project": self.project.name},
+			fields=["name", "status", "dibsy_customer_id", "consent_at", "consent_text", "frequency"],
+		)
+
+	def test_valid_request_creates_subscription_customer_and_first_charge(self):
+		result = self.create()
+
+		self.assertEqual(result["payment_url"], "https://pay.test/3ds")
+		[subscription] = self.subscriptions()
+		self.assertEqual(subscription.status, "Pending Setup")
+		self.assertEqual(subscription.frequency, "Monthly")
+		self.assertEqual(subscription.dibsy_customer_id, "ct_created")
+		self.assertTrue(subscription.consent_at)
+		self.assertIn("every month", subscription.consent_text)
+		self.assertEqual([path for path, _payload in self.requests], ["/customers", "/payments"])
+		payment = self.requests[1][1]
+		self.assertEqual(
+			(payment["customerId"], payment["cardToken"], payment["sequenceType"]),
+			("ct_created", "tk_new_token", "recurring"),
+		)
+
+	def test_incomplete_requests_are_refused_before_dibsy(self):
+		for overrides in (
+			{"donor_email": None},
+			{"donor_name": "  "},
+			{"card_token": None},
+			{"consent": 0},
+			{"consent_text": ""},
+			{"frequency": "Daily"},
+		):
+			with self.subTest(**overrides):
+				with self.assertRaises(frappe.ValidationError):
+					self.create(**overrides)
+
+				self.assertEqual(self.requests, [])
+				self.assertEqual(self.subscriptions(), [])
+
+	def test_refused_when_recurring_is_switched_off(self):
+		frappe.db.set_single_value("Dibsy Settings", "enable_recurring", 0)
+
+		with self.assertRaises(frappe.ValidationError):
+			self.create()
+
+		self.assertEqual(self.subscriptions(), [])
+
+	def test_declined_first_charge_is_an_error_and_leaves_setup_pending(self):
+		def declined(path, payload):
+			if path == "/customers":
+				return {"id": "ct_created"}
+			return {"id": "pt_first", "status": "failed", "details": {"failureReason": "card_declined"}}
+
+		self.requests = []
+		self.dibsy_post = declined
+
+		with self.assertRaises(dibsy.RecurringChargeError):
+			self.create()
+
+		[subscription] = self.subscriptions()
+		self.assertEqual(subscription.status, "Pending Setup")
+
+	def test_guest_responses_never_expose_card_token_or_customer(self):
+		from afif.donation_api import get_recurring_config
+
+		responses = [self.create(), get_recurring_config()]
+
+		dumped = frappe.as_json(responses)
+		for secret in ("tk_new_token", "ct_created", "card_token", "dibsy_customer_id"):
+			self.assertNotIn(secret, dumped)
+		self.assertEqual(responses[1], {"enabled": True, "public_key": "pk_test_123"})
+
+	def test_one_off_donation_is_unchanged(self):
+		from afif.donation_api import create_donation
+
+		with patch.object(
+			dibsy, "create_payment", return_value={"payment_url": "https://pay.test"}
+		) as create_payment:
+			result = create_donation(self.project.name, 50, is_anonymous=1)
+
+		self.assertEqual(result["payment_url"], "https://pay.test")
+		donation = create_payment.call_args.args[0]
+		self.assertEqual((donation.sequence_type, donation.donation_frequency), ("oneoff", "One-Time"))
+		self.assertFalse(donation.recurring_donation)
+		self.assertEqual(self.subscriptions(), [])
