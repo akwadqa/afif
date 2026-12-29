@@ -63,38 +63,33 @@ def _get(path):
 	)
 
 
-def create_payment(donation):
-	"""
-	Create a Dibsy checkout payment for a Donation, store the gateway
-	transaction id on it, and return the checkout URL the donor should be
-	redirected to.
-	"""
-	settings = _settings()
+def _require_enabled(settings):
 	if not int(settings.is_enabled or 0):
 		frappe.throw(_("Dibsy payment gateway is disabled. Enable it in Dibsy Settings."))
 
-	amount = flt(donation.amount)
-	currency = settings.get_currency()
 
+def _redirect_url(settings, donation):
 	success_url = (settings.success_url or "").strip()
 	if not success_url:
 		frappe.throw(_("Missing Success Redirect URL in Dibsy Settings."))
-	redirect_url = f"{success_url}?ref={donation.reference_id}"
+	return f"{success_url}?ref={donation.reference_id}"
 
-	webhook_url = get_url("/api/method/afif.dibsy.dibsy_webhook")
 
+def _payment_payload(settings, donation):
+	"""The fields every Dibsy payment for a Donation carries, one-off or recurring."""
+	amount = flt(donation.amount)
 	organization = settings.get_organization()
 	program_title = frappe.db.get_value("Donation Program", donation.donation_program, "title") or donation.donation_program
 	project_title = frappe.db.get_value("Donation Project", donation.donation_project, "title") or donation.donation_project
 
-	payload = {
+	return {
 		"amount": {
 			"value": f"{amount:.2f}",
-			"currency": currency,
+			"currency": settings.get_currency(),
 		},
 		"description": f"{organization} - {program_title} - {project_title} - {donation.reference_id}",
-		"redirectUrl": redirect_url,
-		"webhookUrl": webhook_url,
+		"redirectUrl": _redirect_url(settings, donation),
+		"webhookUrl": get_url("/api/method/afif.dibsy.dibsy_webhook"),
 		"metadata": {
 			"paymentReference": donation.reference_id,
 			"donation": donation.name,
@@ -115,6 +110,21 @@ def create_payment(donation):
 		},
 	}
 
+
+def _checkout_url(payment):
+	return ((payment.get("_links") or {}).get("checkout") or {}).get("href") or ""
+
+
+def create_payment(donation):
+	"""
+	Create a Dibsy checkout payment for a Donation, store the gateway
+	transaction id on it, and return the checkout URL the donor should be
+	redirected to.
+	"""
+	settings = _settings()
+	_require_enabled(settings)
+	payload = _payment_payload(settings, donation)
+
 	try:
 		res = _post("/payments", payload)
 	except Exception:
@@ -122,7 +132,7 @@ def create_payment(donation):
 		frappe.throw(_("Unable to start payment with Dibsy. Please try again shortly."))
 
 	payment_id = res.get("id")
-	checkout_url = (((res.get("_links") or {}).get("checkout") or {}).get("href")) or ""
+	checkout_url = _checkout_url(res)
 
 	if not payment_id or not checkout_url:
 		frappe.log_error(
