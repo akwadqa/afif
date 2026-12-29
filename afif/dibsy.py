@@ -173,6 +173,10 @@ class RecurringChargeError(frappe.ValidationError):
 	"""Dibsy refused to create a recurring charge, so no money moved."""
 
 
+class ChargeNotAllowedError(frappe.ValidationError):
+	"""The subscription can't be charged as it is now. Nothing was sent to Dibsy."""
+
+
 def create_customer(subscription):
 	"""Create the Dibsy customer that owns the subscription's card token, and store its id."""
 	payload = {
@@ -225,13 +229,16 @@ def _is_refusal(exc):
 	return 400 <= status < 500 and status != 408
 
 
-def charge_recurring(subscription):
+def charge_recurring(subscription, still_due=None):
 	"""
 	Charge a subscription's card token on demand: create its Donation, ask Dibsy for the payment,
 	and apply the status Dibsy answers with at once ("Always branch on status after every charge").
 
 	Returns {donation, reference_id, status, checkout_url}. The checkout URL is set when Dibsy
 	answers "open": the first charge (3-D Secure validates the token) or a step-up on a later one.
+
+	`still_due` gets the subscription once it is locked and says whether to go on: another charge may
+	have been paid since the caller decided to charge.
 	"""
 	settings = _settings()
 	_require_enabled(settings)
@@ -246,13 +253,18 @@ def charge_recurring(subscription):
 		)
 	]
 	if "Pending" in charges:
-		frappe.throw(_("This recurring donation already has a charge waiting for its result."))
+		frappe.throw(
+			_("This recurring donation already has a charge waiting for its result."), ChargeNotAllowedError
+		)
 	if subscription.status == "Pending Setup" and charges:
 		frappe.throw(
-			_("The first charge of this recurring donation did not succeed, so it can't be charged.")
+			_("The first charge of this recurring donation did not succeed, so it can't be charged."),
+			ChargeNotAllowedError,
 		)
 	if subscription.status not in ("Pending Setup", "Active"):
-		frappe.throw(_("Only an active recurring donation can be charged."))
+		frappe.throw(_("Only an active recurring donation can be charged."), ChargeNotAllowedError)
+	if still_due and not still_due(subscription):
+		frappe.throw(_("This recurring donation has already been charged."), ChargeNotAllowedError)
 
 	card_token = subscription.get_password("card_token", raise_exception=False)
 	if not (subscription.dibsy_customer_id and card_token):

@@ -102,6 +102,19 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 				self.assertEqual(len(self.charges(subscription)), 1)
 				self.assertIn(subscription.name, second["skipped"])
 
+	def test_a_charge_paid_while_the_job_was_deciding_is_not_repeated(self):
+		subscription = self.due_subscription()
+
+		def charged_by_an_admin_meanwhile(*_args):
+			if not self.charges(subscription):
+				dibsy.charge_recurring(subscription)
+
+		with patch.object(recurring, "get_open_project", side_effect=charged_by_an_admin_meanwhile):
+			summary = self.run_job()
+
+		self.assertEqual(self.charges(subscription), ["Paid"])
+		self.assertIn(subscription.name, summary["skipped"])
+
 	def test_closed_project_stops_the_subscription_and_voids_the_token(self):
 		subscription = self.due_subscription(language="en")
 		credit_donation(self.project.name, 10000)
@@ -687,6 +700,19 @@ class TestPayFromManagePage(SchedulerTestCase):
 				self.assertEqual(response.http_status_code, 409)
 				self.assertIsNotNone(response.data)
 				post.assert_not_called()
+
+	def test_a_retry_paid_meanwhile_is_not_paid_again(self):
+		subscription = self.retrying()
+
+		def charged_by_the_scheduler_meanwhile(*_args):
+			dibsy.charge_recurring(subscription)
+
+		with patch.object(recurring, "get_open_project", side_effect=charged_by_the_scheduler_meanwhile):
+			response, post = self.pay(subscription, {"id": "pt_once", "status": "succeeded"})
+
+		self.assertEqual((response.http_status_code, response.data["can_pay"]), (409, False))
+		post.assert_called_once()
+		self.assertEqual(self.charges(subscription), ["Paid"])
 
 	def test_a_few_donor_attempts_a_day(self):
 		subscription = self.retrying()

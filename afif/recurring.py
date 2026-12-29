@@ -59,7 +59,7 @@ def charge_due_subscriptions(limit=500):
 def _charge_due(name, today):
 	subscription = frappe.get_doc("Recurring Donation", name)
 	# A charge still waiting for its result (a step-up) or one already made today, even a failed one,
-	# means no new charge: at most one attempt a day. charge_recurring checks Pending again under its lock.
+	# means no new charge: at most one attempt a day. Checked again below, once it is locked.
 	if _has_charge(name, {"payment_status": "Pending"}) or _has_charge(name, {"creation": (">=", today)}):
 		return "skipped"
 
@@ -77,7 +77,12 @@ def _charge_due(name, today):
 		)
 		return "skipped"
 
-	after_charge(subscription, dibsy.charge_recurring(subscription))
+	try:
+		charge = dibsy.charge_recurring(subscription, still_due=lambda s: getdate(s.next_charge_date) <= today)
+	except dibsy.ChargeNotAllowedError:
+		# Charged or cancelled by someone else since the checks above
+		return "skipped"
+	after_charge(subscription, charge)
 	return "charged"
 
 
@@ -162,7 +167,12 @@ def pay_now(subscription):
 			_("This project is no longer accepting donations, so your donation has stopped.")
 		) from None
 
-	charge = dibsy.charge_recurring(subscription)
+	try:
+		charge = dibsy.charge_recurring(
+			subscription, still_due=lambda s: frappe.utils.cint(s.failed_attempts) > 0
+		)
+	except dibsy.ChargeNotAllowedError as exc:
+		raise PayRefused(str(exc)) from None
 	if charge["status"] == "failed":
 		raise dibsy.RecurringChargeError(
 			_("The card could not be charged. Please try again with another card.")
