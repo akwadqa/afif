@@ -20,6 +20,7 @@
   "donor_mobile",
   "column_break_donor",
   "donor_email",
+  "language",
   "card_section",
   "dibsy_customer_id",
   "card_token",
@@ -142,6 +143,15 @@
    "label": "Donor Email",
    "options": "Email",
    "reqd": 1
+  },
+  {
+   "default": "ar",
+   "description": "Language of the messages sent to the donor, taken from the website language at signup.",
+   "fieldname": "language",
+   "fieldtype": "Select",
+   "label": "Language",
+   "options": "ar\nen",
+   "read_only": 1
   },
   {
    "fieldname": "card_section",
@@ -301,7 +311,7 @@
    "link_fieldname": "recurring_donation"
   }
  ],
- "modified": "2026-12-29 12:00:00.000000",
+ "modified": "2026-12-29 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Recurring Donation",

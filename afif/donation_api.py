@@ -218,6 +218,7 @@ def create_donation(
 	card_token=None,
 	consent=0,
 	consent_text=None,
+	lang=None,
 ):
 	amount = frappe.utils.flt(amount)
 	project = get_open_project(donation_project, amount)
@@ -235,6 +236,7 @@ def create_donation(
 			card_token=card_token,
 			consent=consent,
 			consent_text=consent_text,
+			lang=lang,
 		)
 
 	donation = frappe.get_doc({
@@ -260,7 +262,9 @@ def create_donation(
 	}
 
 
-def _create_recurring_donation(project, amount, frequency, *, card_token, consent, consent_text, **donor):
+def _create_recurring_donation(
+	project, amount, frequency, *, card_token, consent, consent_text, lang=None, **donor
+):
 	"""
 	Create the subscription and its Dibsy customer, then make the first charge in the same request,
 	because a new card token is only valid for 15 minutes. The donor completes 3-D Secure on the
@@ -294,6 +298,8 @@ def _create_recurring_donation(project, amount, frequency, *, card_token, consen
 			"consent_at": frappe.utils.now_datetime(),
 			"consent_ip": getattr(frappe.local, "request_ip", None),
 			"consent_text": consent_text[:2000],
+			# Reminders and receipts are sent later, outside any request, in the language of the signup
+			"language": _normalize_lang(lang),
 		}
 	).insert(ignore_permissions=True)
 	frappe.db.commit()

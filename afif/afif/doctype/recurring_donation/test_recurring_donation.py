@@ -279,6 +279,13 @@ class TestCreateRecurringDonation(RecurringTestCase):
 			("ct_created", "tk_new_token", "recurring"),
 		)
 
+	def test_stores_the_donor_language_for_later_messages(self):
+		for lang, expected in (("en", "en"), ("ar", "ar"), (None, "ar"), ("fr", "ar")):
+			with self.subTest(lang=lang):
+				self.create(lang=lang)
+				subscription = frappe.get_last_doc("Recurring Donation")
+				self.assertEqual(subscription.language, expected)
+
 	def test_incomplete_requests_are_refused_before_dibsy(self):
 		for overrides in (
 			{"donor_email": None},
