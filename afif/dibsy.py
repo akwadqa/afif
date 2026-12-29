@@ -213,9 +213,14 @@ def _api_error_details(exc):
 	return ": ".join(str(p) for p in parts if p) or str(exc)
 
 
-def _is_client_error(exc):
-	status = getattr(getattr(exc, "response", None), "status_code", None) or 0
-	return 400 <= status < 500
+def _status_code(exc):
+	return getattr(getattr(exc, "response", None), "status_code", None) or 0
+
+
+def _is_refusal(exc):
+	"""Whether Dibsy refused the request, so no payment exists. A 408 is a timeout: it may exist."""
+	status = _status_code(exc)
+	return 400 <= status < 500 and status != 408
 
 
 def charge_recurring(subscription):
@@ -278,7 +283,7 @@ def charge_recurring(subscription):
 		frappe.log_error(
 			title=f"Dibsy recurring charge failed for {donation.name}", message=frappe.get_traceback()
 		)
-		if _is_client_error(exc):
+		if _is_refusal(exc):
 			# Dibsy validated and refused the request: no payment exists, so the charge is final
 			_apply_status(
 				donation.name,
@@ -290,8 +295,8 @@ def charge_recurring(subscription):
 			frappe.throw(
 				_("The card could not be charged. Please try again with another card."), RecurringChargeError
 			)
-		# Timeout or Dibsy error: the payment may exist, so the Donation stays Pending for an admin to check
-		# and blocks further charges until then
+		# Timeout or Dibsy error: the payment may exist, so the Donation stays Pending and blocks further
+		# charges until the webhook brings the payment id
 		frappe.throw(_("Unable to reach Dibsy. Please try again shortly."))
 
 	payment_id = res.get("id")
@@ -378,6 +383,21 @@ def _belongs_to(payment, donation):
 	return _payment_donation(payment) in (None, donation.name)
 
 
+def _claim_payment(payment_id, payment):
+	"""
+	Find the Donation of a payment whose id we never received, because the answer to our create request
+	was lost, by the Donation name we sent in its metadata. Stores the id on it and returns its name.
+	"""
+	name = _payment_donation(payment)
+	if not name or not frappe.db.exists("Donation", name):
+		return None
+	donation = frappe.get_doc("Donation", name, for_update=True)
+	if donation.gateway_transaction_id not in (None, "", payment_id):
+		return None
+	donation.db_set("gateway_transaction_id", payment_id)
+	return donation.name
+
+
 def _apply_status(donation_name, payment):
 	"""
 	Write a Dibsy payment's status onto its Donation. The row is locked first, so a webhook,
@@ -440,16 +460,21 @@ def dibsy_webhook():
 		return "OK"
 
 	donation_name = frappe.db.get_value("Donation", {"gateway_transaction_id": payment_id}, "name")
+	try:
+		payment = fetch_payment(payment_id)
+		donation_name = donation_name or _claim_payment(payment_id, payment)
+		if donation_name:
+			_apply_status(donation_name, payment)
+	except Exception as exc:
+		if donation_name or _status_code(exc) != 404:
+			frappe.log_error(
+				title=f"Dibsy webhook failed for {donation_name or payment_id}",
+				message=frappe.get_traceback(),
+			)
+			raise
+
 	if not donation_name:
 		frappe.log_error(title="Dibsy webhook: Donation not found", message=payment_id)
-		return "OK"
-
-	try:
-		_apply_status(donation_name, fetch_payment(payment_id))
-	except Exception:
-		frappe.log_error(title=f"Dibsy webhook failed for {donation_name}", message=frappe.get_traceback())
-		raise
-
 	return "OK"
 
 

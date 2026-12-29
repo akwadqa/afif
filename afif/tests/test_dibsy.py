@@ -185,8 +185,15 @@ class TestWebhook(DibsyTestCase):
 		self.assertEqual(self.status_of(donation), "Pending")
 
 	def test_unknown_payment_and_empty_body_are_acknowledged(self):
+		for answer in (
+			{"side_effect": http_error(404, {"title": "Not Found"})},
+			{"return_value": dibsy_payment("pt_unknown", "succeeded")},
+			{"return_value": dibsy_payment("pt_unknown", "succeeded", metadata={"donation": "DON-NONE"})},
+		):
+			with self.subTest(answer=answer), patch.object(dibsy, "fetch_payment", **answer):
+				self.assertEqual(self.call_webhook({"resource": "payment", "id": "pt_unknown"}), "OK")
+
 		with patch.object(dibsy, "fetch_payment") as fetch:
-			self.assertEqual(self.call_webhook({"resource": "payment", "id": "pt_unknown"}), "OK")
 			self.assertEqual(self.call_webhook({}), "OK")
 			self.assertEqual(self.call_webhook({"resource": "payment-link", "id": "pl_x"}), "OK")
 
@@ -218,6 +225,43 @@ class TestWebhook(DibsyTestCase):
 
 	def test_a_body_that_is_not_an_object_is_acknowledged(self):
 		self.assertEqual(self.call_webhook(["not", "an", "object"]), "OK")
+
+	def test_an_unknown_payment_is_retried_while_dibsy_is_unreachable(self):
+		"""It may be the payment of a charge that timed out, so the webhook must not be acknowledged."""
+		for error in (ConnectionError("Dibsy unreachable"), http_error(401, {}), http_error(500, {})):
+			with (
+				self.subTest(error=error),
+				patch.object(dibsy, "fetch_payment", side_effect=error),
+				self.assertRaises(type(error)),
+			):
+				self.call_webhook({"resource": "payment", "id": "pt_unknown"})
+
+	def test_a_payment_whose_id_was_never_received_is_found_by_its_metadata(self):
+		donation = self.make_donation()
+		donation.db_set("gateway_transaction_id", None)
+		payment = dibsy_payment("pt_late", "succeeded", metadata={"donation": donation.name})
+
+		with patch.object(dibsy, "fetch_payment", return_value=payment):
+			self.assertEqual(self.call_webhook({"resource": "payment", "id": "pt_late"}), "OK")
+			self.assertEqual(self.call_webhook({"resource": "payment", "id": "pt_late"}), "OK")
+
+		self.assertEqual(
+			frappe.db.get_value("Donation", donation.name, ["payment_status", "gateway_transaction_id"]),
+			("Paid", "pt_late"),
+		)
+		self.assertEqual(self.donated_amount(), 100)
+
+	def test_a_donation_with_its_own_payment_is_not_claimed_by_another(self):
+		donation = self.make_donation()
+		payment = dibsy_payment("pt_other", "succeeded", metadata={"donation": donation.name})
+
+		with patch.object(dibsy, "fetch_payment", return_value=payment):
+			self.call_webhook({"resource": "payment", "id": "pt_other"})
+
+		self.assertEqual(
+			frappe.db.get_value("Donation", donation.name, ["payment_status", "gateway_transaction_id"]),
+			("Pending", donation.gateway_transaction_id),
+		)
 
 	def test_webhook_applies_fetched_status(self):
 		donation = self.make_donation()
@@ -429,12 +473,14 @@ class TestChargeRecurring(DibsyTestCase):
 		self.assertEqual(frappe.db.get_value("Donation", charge.name, "failure_code"), "api_error")
 
 	def test_unknown_outcome_keeps_the_charge_pending(self):
-		subscription = self.make_subscription(status="Active")
+		for error in (requests.Timeout("read timed out"), http_error(408, {}), http_error(502, {})):
+			with self.subTest(error=error):
+				subscription = self.make_subscription(status="Active")
 
-		with self.assertRaises(frappe.ValidationError):
-			self.charge(subscription, requests.Timeout("read timed out"))
+				with self.assertRaises(frappe.ValidationError):
+					self.charge(subscription, error)
 
-		self.assertEqual(self.charges(subscription)[0].payment_status, "Pending")
+				self.assertEqual(self.charges(subscription)[0].payment_status, "Pending")
 
 	def test_no_second_charge_while_one_is_pending(self):
 		subscription = self.make_subscription(status="Active")

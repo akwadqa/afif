@@ -1,11 +1,11 @@
 # Copyright (c) 2026, Akwad and Contributors
 # See license.txt
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 import requests
-from frappe.utils import add_days, getdate
+from frappe.utils import add_days, add_to_date, getdate, now_datetime
 
 from afif import dibsy, recurring
 from afif.afif.doctype.donation_project.donation_project import credit_donation
@@ -149,6 +149,40 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		self.assertIn(broken.name, summary["errors"])
 		self.assertIn(working.name, summary["charged"])
 		self.assertEqual(self.charges(working), ["Paid"])
+
+
+class TestUnconfirmedCharges(SchedulerTestCase):
+	def timed_out_charge(self, hours_ago=2, **values):
+		subscription = self.due_subscription(**values)
+		with (
+			patch.object(dibsy, "_post", side_effect=requests.Timeout("read timed out")),
+			self.assertRaises(frappe.ValidationError),
+		):
+			dibsy.charge_recurring(subscription)
+		donation = frappe.get_doc("Donation", {"recurring_donation": subscription.name})
+		frappe.db.set_value(
+			"Donation",
+			donation.name,
+			"creation",
+			add_to_date(now_datetime(), hours=-hours_ago),
+			update_modified=False,
+		)
+		return subscription, donation
+
+	def test_the_webhook_settles_a_charge_that_timed_out(self):
+		subscription, donation = self.timed_out_charge()
+		payment = dibsy_payment("pt_after_timeout", "succeeded", metadata={"donation": donation.name})
+
+		with (
+			patch("frappe.request", new=Mock(get_json=Mock(return_value={"id": "pt_after_timeout"}))),
+			patch.object(dibsy, "fetch_payment", return_value=payment),
+		):
+			dibsy.dibsy_webhook()
+
+		self.assertEqual(self.charges(subscription), ["Paid"])
+		after = self.subscription(subscription)
+		self.assertEqual(after.last_charge_date, getdate())
+		self.assertGreater(after.next_charge_date, getdate())
 
 
 class TestReceipts(SchedulerTestCase):
