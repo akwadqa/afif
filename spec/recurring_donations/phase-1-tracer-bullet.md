@@ -6,7 +6,7 @@ On any project, a donor picks "Monthly", gives a name and email, ticks the conse
 
 ## Prerequisites
 
-- Phase 0 done.
+- Phase 0 done. Phase 1 is built on `fix/dibsy-status-sync` (PR #17), which is merged into this branch.
 - To close the phase: the Dibsy test environment from [plan.md](plan.md#testing-environment).
 
 ## Scope
@@ -32,6 +32,8 @@ On any project, a donor picks "Monthly", gives a name and email, ticks the conse
 - `afif/afif/doctype/donation/donation.json`, `afif/afif/doctype/dibsy_settings/dibsy_settings.json`
 - `afif/dibsy.py`, `afif/donation_api.py`, `afif/tests/test_dibsy.py`
 - `frontend/src/components/donation/DonationDialog.vue`, `frontend/src/data/donation.js`, `frontend/src/locales/translations.js`
+- `frontend/src/components/donation/DibsyCardForm.vue`, `frontend/src/utils/dibsy.js` (added during the phase)
+- `afif/afif/doctype/donation_project/donation_project.py` (`get_open_project`, shared with Charge now)
 
 ## Tests
 
