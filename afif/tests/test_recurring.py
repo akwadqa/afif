@@ -668,3 +668,23 @@ class TestPayFromManagePage(SchedulerTestCase):
 
 		self.assertEqual((response.http_status_code, response.data["status"]), (409, "Cancelled"))
 		post.assert_not_called()
+
+
+class TestDonationReportFilters(SchedulerTestCase):
+	def test_filters_by_recurring_donation_and_sequence_type(self):
+		from afif.afif.report.donation_report.donation_report import execute
+
+		subscription = self.due_subscription()
+		charge = self.first_charge(subscription)
+		one_off = self.make_donation()
+		today = str(getdate())
+		base = {"from_date": today, "to_date": today, "donation_project": self.project.name}
+
+		def names(**filters):
+			_columns, data, *_rest = execute({**base, **filters})
+			return {row["name"] for row in data}
+
+		self.assertEqual(names(recurring_donation=subscription.name), {charge.name})
+		self.assertEqual(names(sequence_type="recurring"), {charge.name})
+		self.assertEqual(names(sequence_type="oneoff"), {one_off.name})
+		self.assertEqual(names(), {charge.name, one_off.name})

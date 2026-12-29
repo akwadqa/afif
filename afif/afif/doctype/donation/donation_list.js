@@ -11,6 +11,8 @@ frappe.listview_settings["Donation"] = {
 			"donation_project",
 			"donation_frequency",
 			"currency",
+			"sequence_type",
+			"recurring_donation",
 		];
 		const DONATION_REPORT_TEXT_FILTERS = [
 			"donor_name",
