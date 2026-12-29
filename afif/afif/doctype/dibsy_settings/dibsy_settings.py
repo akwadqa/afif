@@ -7,6 +7,9 @@ from frappe.model.document import Document
 
 
 class DibsySettings(Document):
+	def validate(self):
+		self.get_retry_after_days()
+
 	def is_live(self):
 		return self.environment == "Production"
 
@@ -34,6 +37,23 @@ class DibsySettings(Document):
 		"""Days before a charge that the donor is reminded; 0 means no reminder."""
 		days = self.reminder_days_weekly if frequency == "Weekly" else self.reminder_days_monthly
 		return max(0, frappe.utils.cint(days))
+
+	def get_max_failed_attempts(self):
+		return max(1, frappe.utils.cint(self.max_failed_attempts) or 3)
+
+	def get_retry_after_days(self):
+		"""Days to wait after the 1st, 2nd, ... failed charge; the last value repeats."""
+		raw = (self.retry_after_days or "").strip() or "1,3"
+		try:
+			days = [int(part) for part in raw.split(",") if part.strip()]
+		except ValueError:
+			days = []
+		if not days or any(day < 1 for day in days):
+			frappe.throw(_("Retry After Days must be whole numbers of days, at least 1, e.g. 1,3"))
+		return days
+
+	def get_alert_role(self):
+		return self.recurring_alert_role or "System Manager"
 
 	def get_merchant_id(self):
 		merchant_id = (self.production_merchant_id if self.is_live() else self.test_merchant_id) or ""

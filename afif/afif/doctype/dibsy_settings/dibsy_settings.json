@@ -32,7 +32,12 @@
   "enable_recurring",
   "reminder_days_monthly",
   "column_break_reminders",
-  "reminder_days_weekly"
+  "reminder_days_weekly",
+  "retries_section",
+  "max_failed_attempts",
+  "retry_after_days",
+  "column_break_retries",
+  "recurring_alert_role"
  ],
  "fields": [
   {
@@ -203,13 +208,46 @@
    "fieldtype": "Int",
    "label": "Reminder Days (Weekly)",
    "non_negative": 1
+  },
+  {
+   "collapsible": 0,
+   "depends_on": "enable_recurring",
+   "fieldname": "retries_section",
+   "fieldtype": "Section Break",
+   "label": "Failed Recurring Charges"
+  },
+  {
+   "default": "3",
+   "description": "Failed charges in a row after which a recurring donation becomes Failed. Card expired, invalid card, possible fraud and invalid CVV fail it at once.",
+   "fieldname": "max_failed_attempts",
+   "fieldtype": "Int",
+   "label": "Max Failed Attempts",
+   "non_negative": 1
+  },
+  {
+   "default": "1,3",
+   "description": "Days after each failed charge before the next try, comma separated. The last value is used for any later try.",
+   "fieldname": "retry_after_days",
+   "fieldtype": "Data",
+   "label": "Retry After Days"
+  },
+  {
+   "fieldname": "column_break_retries",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Users with this role are emailed when a recurring donation fails, or when Dibsy refuses a charge because of our server or request. System Manager when empty.",
+   "fieldname": "recurring_alert_role",
+   "fieldtype": "Link",
+   "label": "Alert Role",
+   "options": "Role"
   }
  ],
  "icon": "fa fa-credit-card",
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-29 13:00:00.000000",
+ "modified": "2026-12-29 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Afif",
  "name": "Dibsy Settings",

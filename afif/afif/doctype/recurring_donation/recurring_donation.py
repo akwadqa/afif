@@ -6,7 +6,7 @@ from dateutil.relativedelta import relativedelta
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import getdate, now_datetime
+from frappe.utils import add_days, cint, getdate, now_datetime
 from frappe.utils.password import remove_encrypted_password
 
 from afif import dibsy
@@ -14,6 +14,13 @@ from afif.afif.doctype.donation.donation import Donation
 from afif.afif.doctype.donation_project.donation_project import get_open_project
 
 RECURRING_FREQUENCIES = ("Weekly", "Monthly", "Annual")
+
+# Dibsy failure codes the same card will never get past: the donor must subscribe again
+PERMANENT_FAILURES = ("card_expired", "invalid_card_number", "possible_fraud", "invalid_cvv")
+# About our server, not the donor's card: retried without counting against the donor
+SERVER_FAILURES = ("ip_not_permitted",)
+# Codes admin is told about, because they point at our side
+ALERT_FAILURES = ("ip_not_permitted", "api_error")
 
 # Shortest length of each cycle, to start the search for the next due date close to it
 MIN_CYCLE_DAYS = {"Weekly": 7, "Monthly": 28, "Annual": 365}
@@ -85,6 +92,14 @@ class RecurringDonation(Document):
 		"""
 		if self.status == "Cancelled":
 			return
+		self.void_card_token()
+		self.status = "Cancelled"
+		self.cancelled_at = now_datetime()
+		self.cancel_reason = reason
+		self.save(ignore_permissions=True)
+
+	def void_card_token(self):
+		"""Void the token at Dibsy. If Dibsy can't, the token is kept so the void can be tried again."""
 		try:
 			voided = dibsy.void_card_token(self)
 		except Exception:
@@ -94,13 +109,12 @@ class RecurringDonation(Document):
 			)
 		if voided:
 			remove_encrypted_password(self.doctype, self.name, "card_token")
-		self.status = "Cancelled"
-		self.cancelled_at = now_datetime()
-		self.cancel_reason = reason
-		self.save(ignore_permissions=True)
 
 	def on_charge_result(self, donation):
 		"""Called when one of this subscription's Donations becomes Paid or Failed."""
+		if donation.payment_status == "Failed" and not self.is_latest_charge(donation):
+			# A late result for an older charge must not undo what a newer charge decided
+			return
 		if donation.payment_status == "Paid":
 			charge_date = getdate(donation.paid_at)
 			if self.status == "Pending Setup":
@@ -119,10 +133,48 @@ class RecurringDonation(Document):
 			self.failed_attempts = 0
 			self.last_failure_reason = None
 		elif donation.payment_status == "Failed":
-			# A failed first charge leaves the subscription in Pending Setup, so it is never charged again.
-			# Retries and the Failed status come with phase 3.
 			self.last_failure_reason = donation.failure_reason
+			# A failed first charge leaves the subscription in Pending Setup, so it is never charged again
+			if self.status == "Active":
+				self.apply_failure(donation.failure_code)
 		self.save(ignore_permissions=True)
+
+	def is_latest_charge(self, donation):
+		latest = frappe.get_all(
+			"Donation",
+			filters={"recurring_donation": self.name},
+			order_by="creation desc",
+			limit=1,
+			pluck="name",
+		)
+		return not latest or latest[0] == donation.name
+
+	def apply_failure(self, code):
+		"""
+		Decide what follows a failed charge, by Dibsy's failure code: fail at once, or try again after
+		the configured days until too many charges in a row have failed. Returns what was decided.
+		"""
+		settings = frappe.get_single("Dibsy Settings")
+		code = code or ""
+		if code in PERMANENT_FAILURES:
+			self.fail()
+			return "failed"
+		if code in SERVER_FAILURES:
+			self.next_charge_date = add_days(getdate(), 1)
+			return "retry"
+
+		self.failed_attempts = cint(self.failed_attempts) + 1
+		if self.failed_attempts >= settings.get_max_failed_attempts():
+			self.fail()
+			return "failed"
+		delays = settings.get_retry_after_days()
+		self.next_charge_date = add_days(getdate(), delays[min(self.failed_attempts, len(delays)) - 1])
+		return "retry"
+
+	def fail(self):
+		"""The card can't be charged any more: final, the donor subscribes again with a new card."""
+		self.void_card_token()
+		self.status = "Failed"
 
 	def update_card_details(self):
 		"""Copy the card's display details from Dibsy. Never fails the charge: they are for display only."""

@@ -25,6 +25,12 @@ CARD_TOKEN = {
 }
 
 
+def deleted():
+	response = requests.Response()
+	response.status_code = 204
+	return response
+
+
 class RecurringTestCase(DibsyTestCase):
 	def setUp(self):
 		super().setUp()
@@ -169,15 +175,6 @@ class TestActivation(RecurringTestCase):
 
 				self.assertEqual(self.subscription(subscription).next_charge_date, getdate(expected))
 
-	def test_failed_charge_keeps_next_charge_date(self):
-		subscription = self.make_subscription(status="Active", start_date=add_days(getdate(), -30))
-		subscription.db_set("next_charge_date", getdate())
-		donation = self.first_charge(subscription)
-
-		self.webhook_status(donation, "failed")
-
-		self.assertEqual(self.subscription(subscription).next_charge_date, getdate())
-
 	def test_one_off_donation_does_not_touch_subscriptions(self):
 		donation = self.make_donation()
 
@@ -187,6 +184,131 @@ class TestActivation(RecurringTestCase):
 			frappe.db.get_value("Donation", donation.name, ["sequence_type", "recurring_donation"]),
 			("oneoff", None),
 		)
+
+
+class TestFailedCharges(RecurringTestCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.set_single_value("Dibsy Settings", {"max_failed_attempts": 3, "retry_after_days": "1,3"})
+		self.today = getdate()
+
+	def active(self, frequency="Monthly"):
+		start = add_days(self.today, -30)
+		subscription = self.make_subscription(status="Active", frequency=frequency, start_date=start)
+		subscription.db_set("next_charge_date", self.today)
+		return subscription
+
+	def fail_charge(self, subscription, code=None, status="failed"):
+		donation = self.first_charge(subscription)
+		details = {"failureReason": code, "failureMessage": f"{code} message"} if code else {}
+		with patch.object(dibsy, "_delete", return_value=deleted()) as delete:
+			dibsy._apply_status(
+				donation.name, dibsy_payment(donation.gateway_transaction_id, status, details=details)
+			)
+		self.last_delete = delete
+		return self.subscription(subscription)
+
+	def test_temporary_failures_follow_the_retry_days_then_fail(self):
+		subscription = self.active()
+
+		subscription = self.fail_charge(subscription, "insufficient_funds")
+		self.assertEqual(
+			(subscription.failed_attempts, subscription.next_charge_date), (1, add_days(self.today, 1))
+		)
+		self.assertEqual(subscription.last_failure_reason, "insufficient_funds: insufficient_funds message")
+
+		subscription = self.fail_charge(subscription, "card_declined")
+		self.assertEqual(
+			(subscription.failed_attempts, subscription.next_charge_date), (2, add_days(self.today, 3))
+		)
+		self.assertEqual(subscription.status, "Active")
+
+		subscription = self.fail_charge(subscription, "refused_by_issuer")
+		self.assertEqual((subscription.status, subscription.failed_attempts), ("Failed", 3))
+		self.last_delete.assert_called_once_with("/customers/ct_test_customer/card-tokens/tk_test_token")
+		self.assertFalse(subscription.get_password("card_token", raise_exception=False))
+
+	def test_a_success_resets_the_count_and_keeps_the_cycle(self):
+		subscription = self.active()
+		subscription = self.fail_charge(subscription, "insufficient_funds")
+		donation = self.first_charge(subscription)
+
+		self.webhook_status(donation, "succeeded")
+
+		subscription = self.subscription(subscription)
+		self.assertEqual((subscription.failed_attempts, subscription.status), (0, "Active"))
+		self.assertFalse(subscription.last_failure_reason)
+		# Anchored on start_date, not on the retry date
+		self.assertEqual(
+			subscription.next_charge_date,
+			next_due_date_after(add_days(self.today, -30), "Monthly", self.today),
+		)
+
+	def test_permanent_codes_fail_at_once(self):
+		for code in ("card_expired", "invalid_card_number", "possible_fraud", "invalid_cvv"):
+			with self.subTest(code=code):
+				subscription = self.fail_charge(self.active(), code)
+
+				self.assertEqual(subscription.status, "Failed")
+				self.last_delete.assert_called_once()
+
+	def test_expired_step_up_and_missing_codes_count_as_temporary(self):
+		for status in ("expired", "cancelled"):
+			with self.subTest(status=status):
+				subscription = self.fail_charge(self.active(), status=status)
+
+				self.assertEqual((subscription.status, subscription.failed_attempts), ("Active", 1))
+				self.assertEqual(subscription.next_charge_date, add_days(self.today, 1))
+
+	def test_server_failure_is_retried_without_counting(self):
+		subscription = self.fail_charge(self.active(), "ip_not_permitted")
+
+		self.assertEqual((subscription.status, subscription.failed_attempts), ("Active", 0))
+		self.assertEqual(subscription.next_charge_date, add_days(self.today, 1))
+
+	def test_a_late_failure_for_an_older_charge_changes_nothing(self):
+		subscription = self.active()
+		older = self.first_charge(subscription)
+		frappe.db.set_value("Donation", older.name, "payment_status", "Failed", update_modified=False)
+		newer = self.first_charge(subscription)
+		self.webhook_status(newer, "succeeded")
+		frappe.db.set_value("Donation", older.name, "payment_status", "Pending", update_modified=False)
+		before = self.subscription(subscription)
+
+		self.webhook_status(older, "failed")
+
+		after = self.subscription(subscription)
+		self.assertEqual(
+			(after.failed_attempts, after.next_charge_date, after.status),
+			(before.failed_attempts, before.next_charge_date, before.status),
+		)
+
+	def test_a_repeated_webhook_counts_once(self):
+		subscription = self.active()
+		donation = self.first_charge(subscription)
+		payment = dibsy_payment(
+			donation.gateway_transaction_id, "failed", details={"failureReason": "insufficient_funds"}
+		)
+
+		dibsy._apply_status(donation.name, payment)
+		dibsy._apply_status(donation.name, payment)
+
+		self.assertEqual(self.subscription(subscription).failed_attempts, 1)
+
+	def test_the_last_retry_day_repeats(self):
+		frappe.db.set_single_value("Dibsy Settings", {"max_failed_attempts": 5, "retry_after_days": "2"})
+		subscription = self.active()
+		for attempt in range(1, 4):
+			subscription = self.fail_charge(subscription, "insufficient_funds")
+			self.assertEqual(subscription.next_charge_date, add_days(self.today, 2), attempt)
+
+	def test_invalid_retry_days_are_refused(self):
+		settings = frappe.get_single("Dibsy Settings")
+		for value in ("0", "1,a", "1,-2"):
+			with self.subTest(value=value):
+				settings.retry_after_days = value
+				with self.assertRaises(frappe.ValidationError):
+					settings.validate()
 
 
 class TestChargeNow(RecurringTestCase):
