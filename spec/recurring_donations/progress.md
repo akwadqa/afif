@@ -5,7 +5,7 @@
 | 0. Payment status sync fixes | moved to branch `fix/dibsy-status-sync` (`spec/dibsy_status_sync`) | |
 | 1. Tracer bullet (manual charge) | in progress: code done, waiting for bench tests and the Dibsy sandbox | `1723a1e`, `d3fb0fa`, `c115dc0`, `0d6af62`, `c431f8a`, `88f703e`, `4af36af`, `b101112`, `1bbd902` |
 | 2. Scheduling, cycles and reminders | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `2b294fc`, `279174e`, `3cc2600`, `fd6e084`, `463a796`, `b0ce15d`, `6b05361`, `96caa9b`, `a57d249` |
-| 3. Failed payments, retries and card expiry | in progress | |
+| 3. Failed payments, retries and card expiry | in progress: code done, waiting for bench tests, the Dibsy sandbox and the sending channels | `3c35ba9`, `5cdc69f`, `10f1b4b`, `0ed8a09`, `ae7bdfa`, `ee47ecb` |
 | 4. Cancellation and self-service | todo | |
 
 ## Deviations
@@ -28,6 +28,13 @@
 - 2026-12-29 (phase 2): `void_card_token()` and `RecurringDonation.stop()` were planned for phase 4 and are built now, because a closed project stops the subscription. If the void fails, the subscription is still cancelled and the token is kept, so the void can be retried (phase 4).
 - 2026-12-29 (phase 2): the first paid charge also sends the receipt, which doubles as the setup confirmation.
 - 2026-12-29 (phase 2): the message wording is a draft in `afif/recurring.py` (ar/en) with one email template, `templates/emails/recurring_donation_notice.html`. It needs client approval before go-live.
+- 2026-12-29 (phase 3): decisions recorded in [phase-3-failed-payments.md](phase-3-failed-payments.md#decisions-2026-12-29). The existing flows are kept: one-off donations, the first charge (no retries, stays `Pending Setup`), the webhook, reconciliation and the phase 2 schedule. The new rules apply only to `Active` subscriptions.
+- 2026-12-29 (phase 3): new fields not in the original data model: `Donation.failure_code`, `Recurring Donation.expiry_warned_for`, and `recurring_alert_role` in Dibsy Settings (replaces the planned `recurring_failure_notify`).
+- 2026-12-29 (phase 3): the phase 2 rule "a failed scheduled charge keeps its date" is replaced by the retry dates (1 day, then 3).
+- 2026-12-29 (phase 3): Dibsy step-up payments expire after 15 minutes (On-demand card payments page). The link is still sent, and its expiry counts as one attempt. A "Complete payment" button on the manage page was added to phase 4, so the donor gets a link that doesn't expire.
+- 2026-12-29 (phase 3): **Charge now** also sends a step-up link to the donor (before, only the admin saw it).
+- 2026-12-29 (phase 3): `translations.js` isn't changed: the failure messages are backend email/SMS texts (ar/en) in `afif/recurring.py`, like phase 2. Draft wording, to be approved by the client.
+- 2026-12-29 (phase 3): when a webhook makes a subscription `Failed`, the token void (an HTTP call to Dibsy) runs while that webhook is handled. A failed void is logged and the token is kept, as in phase 2's stop.
 
 ## Verification (phase 1)
 
@@ -44,8 +51,16 @@
 - Frontend: one line in `DonationDialog.vue` (sends `lang`). `vitest run` passes (102 tests). Biome reports the same 2 errors in that file as before the change. `vite build` wasn't run for this change.
 - Not verified: bench tests, the cron on a real scheduler, email and SMS delivery (whether an outgoing Email Account and the SMS gateway are set up on the dev and production sites isn't known; checked at the end of all phases), and the manual case on the Dibsy test environment.
 
+## Verification (phase 3)
+
+- Python: tests written in `recurring_donation/test_recurring_donation.py` (`TestFailedCharges`: retry dates, reset, `Failed`, permanent codes, `ip_not_permitted`, late and repeated results, settings), `afif/tests/test_recurring.py` (`TestFailureNotices`, `TestExpiryWarnings`) and `afif/tests/test_dibsy.py` (`failure_code`). The phase 2 test that expected a failed charge to keep its date was replaced. **They have not run** (no bench in the development container).
+- All the donor messages (8 kinds, ar and en, including the failure texts by code) were rendered with Jinja and a stubbed `frappe`. The card expiry parsing was checked for `MM/YY`, leap Februaries and bad values. The Desk list indicator was evaluated with Node for the Retrying, Failed and Active cases.
+- `ruff check` (pyflakes, pycodestyle, bugbear) and `ruff format --check` (tabs, line length 110) are clean on the changed Python files. Biome is clean on the new `recurring_donation_list.js`.
+- Not verified: bench tests, email and SMS delivery and the admin alert recipients on a real site (checked at the end of all phases), and card `2223 0000 0000 0007` on the Dibsy test environment.
+
 ## Open issues
 
 - The Dibsy test environment (on-demand enabled, keys) is needed to close each phase.
 - Email and SMS sending channels on the dev and production sites: to be checked at the end of all phases.
+- For Dibsy (task comments): is a webhook sent when an `open` payment expires, and do `expired` / `cancelled` payments carry `details.failureReason`? The code doesn't depend on the answers.
 - Remaining questions for Dibsy and the client are tracked in the task comments, outside this repository.
