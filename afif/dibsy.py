@@ -16,6 +16,7 @@ as paid - only our own authenticated GET to Dibsy can do that.
 import json
 
 import frappe
+import requests
 from frappe import _
 from frappe.integrations.utils import make_request
 from frappe.utils import add_to_date, flt, get_url, now_datetime
@@ -61,6 +62,15 @@ def _get(path):
 		url=f"{settings.get_base_url()}{path}",
 		headers=settings.get_headers(),
 	)
+
+
+def _delete(path):
+	"""
+	DELETE answers 204 with no body, which make_request can't parse, so the response is returned
+	as it is for the caller to check.
+	"""
+	settings = _settings()
+	return requests.delete(f"{settings.get_base_url()}{path}", headers=settings.get_headers(), timeout=30)
 
 
 def _require_enabled(settings):
@@ -304,6 +314,22 @@ def charge_recurring(subscription):
 
 def list_card_tokens(customer_id):
 	return _get(f"/customers/{customer_id}/card-tokens").get("cardTokens") or []
+
+
+def void_card_token(subscription):
+	"""
+	Delete the subscription's card token at Dibsy, which "immediately prevents any further recurring
+	charges". Returns True once the token is gone (204, or 404 when it was already deleted), False
+	when there is no token to void; raises on any other answer.
+	"""
+	card_token = subscription.get_password("card_token", raise_exception=False)
+	if not (subscription.dibsy_customer_id and card_token):
+		return False
+	res = _delete(f"/customers/{subscription.dibsy_customer_id}/card-tokens/{card_token}")
+	if res.status_code == 404:
+		return True
+	res.raise_for_status()
+	return True
 
 
 def fetch_payment(payment_id):

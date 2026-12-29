@@ -428,3 +428,45 @@ class TestCheckoutPayment(DibsyTestCase):
 		for recurring_field in ("method", "sequenceType", "customerId", "cardToken"):
 			self.assertNotIn(recurring_field, payload)
 		self.assertNotIn("recurringDonation", payload["metadata"])
+
+
+def http_response(status_code):
+	response = requests.Response()
+	response.status_code = status_code
+	return response
+
+
+class TestVoidCardToken(DibsyTestCase):
+	def void(self, subscription, status_code):
+		with patch.object(dibsy, "_delete", return_value=http_response(status_code)) as delete:
+			try:
+				return dibsy.void_card_token(subscription), delete
+			except requests.HTTPError:
+				return "error", delete
+
+	def test_deletes_the_customer_card_token(self):
+		subscription = self.make_subscription(status="Active")
+
+		voided, delete = self.void(subscription, 204)
+
+		self.assertTrue(voided)
+		delete.assert_called_once_with("/customers/ct_test_customer/card-tokens/tk_test_token")
+
+	def test_already_deleted_token_counts_as_voided(self):
+		voided, _delete = self.void(self.make_subscription(status="Active"), 404)
+
+		self.assertTrue(voided)
+
+	def test_other_errors_are_raised(self):
+		for status_code in (401, 500):
+			with self.subTest(status_code=status_code):
+				voided, _delete = self.void(self.make_subscription(status="Active"), status_code)
+				self.assertEqual(voided, "error")
+
+	def test_nothing_to_void_without_a_token(self):
+		subscription = self.make_subscription(status="Active", card_token=None)
+
+		voided, delete = self.void(subscription, 204)
+
+		self.assertFalse(voided)
+		delete.assert_not_called()
