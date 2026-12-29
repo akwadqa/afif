@@ -22,6 +22,16 @@ class SchedulerTestCase(RecurringTestCase):
 	# Test data is only rolled back at the end of each class, so subscriptions from earlier tests are
 	# still there: assertions look at the test's own subscriptions, never at whole lists.
 
+	def setUp(self):
+		super().setUp()
+		self.sendmail = self.start_patch(patch.object(frappe, "sendmail"))
+		self.send_sms = self.start_patch(patch("frappe.core.doctype.sms_settings.sms_settings.send_sms"))
+
+	def start_patch(self, patcher):
+		mock = patcher.start()
+		self.addCleanup(patcher.stop)
+		return mock
+
 	def due_subscription(self, next_charge_date=None, frequency="Monthly", status="Active", **values):
 		"""A subscription whose next charge falls on `next_charge_date` (today by default)."""
 		next_charge_date = getdate(next_charge_date or getdate())
@@ -102,6 +112,8 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		self.delete.assert_called_once_with("/customers/ct_test_customer/card-tokens/tk_test_token")
 		subscription = self.subscription(subscription)
 		self.assertEqual((subscription.status, subscription.cancel_reason), ("Cancelled", "Project closed"))
+		self.assertIn("stopped", self.sendmail.call_args.kwargs["subject"])
+		self.assertEqual(self.send_sms.call_args.kwargs["receiver_list"], ["+97455512345"])
 
 	def test_amount_above_what_is_left_stops_the_subscription(self):
 		subscription = self.due_subscription()
@@ -136,3 +148,61 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		self.assertIn(broken.name, summary["errors"])
 		self.assertIn(working.name, summary["charged"])
 		self.assertEqual(self.charges(working), ["Paid"])
+
+
+class TestReceipts(SchedulerTestCase):
+	def test_paid_charge_queues_a_receipt_and_failed_one_does_not(self):
+		for status, queued in (("succeeded", True), ("failed", False)):
+			with self.subTest(status=status):
+				subscription = self.due_subscription()
+				donation = self.first_charge(subscription)
+
+				with patch.object(recurring, "queue_receipt") as queue_receipt:
+					self.webhook_status(donation, status)
+
+				self.assertEqual(queue_receipt.called, queued)
+
+	def paid_donation(self, **values):
+		subscription = self.due_subscription(**values)
+		donation = self.first_charge(subscription)
+		with patch.object(recurring, "queue_receipt"):
+			self.webhook_status(donation, "succeeded")
+		return self.subscription(subscription), frappe.get_doc("Donation", donation.name)
+
+	def test_receipt_is_emailed_and_sent_by_sms_in_the_donor_language(self):
+		for lang, subject in (("en", "Thank you for your monthly donation"), ("ar", "شكراً لتبرعك الشهري")):
+			with self.subTest(lang=lang):
+				self.sendmail.reset_mock()
+				subscription, donation = self.paid_donation(language=lang)
+
+				recurring.send_receipt(donation.name)
+
+				email = self.sendmail.call_args.kwargs
+				self.assertEqual(email["recipients"], ["donor@example.com"])
+				self.assertEqual(email["subject"], subject)
+				self.assertEqual(email["template"], "recurring_donation_notice")
+				self.assertEqual(email["args"]["lang"], lang)
+				details = dict(email["args"]["details"])
+				self.assertIn(donation.reference_id, details.values())
+				self.assertTrue(
+					email["args"]["manage_url"].endswith(f"/recurring/{subscription.manage_token}")
+				)
+				sms = self.send_sms.call_args.kwargs
+				self.assertEqual(sms["receiver_list"], ["+97455512345"])
+				self.assertIn(subscription.next_charge_date.strftime("%d/%m/%Y"), sms["msg"])
+
+	def test_no_sms_without_a_mobile(self):
+		_subscription, donation = self.paid_donation(is_anonymous=1, donor_mobile=None)
+
+		recurring.send_receipt(donation.name)
+
+		self.sendmail.assert_called_once()
+		self.send_sms.assert_not_called()
+
+	def test_a_failing_email_does_not_stop_the_sms(self):
+		_subscription, donation = self.paid_donation()
+		self.sendmail.side_effect = Exception("No outgoing email account")
+
+		recurring.send_receipt(donation.name)
+
+		self.send_sms.assert_called_once()

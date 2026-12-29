@@ -61,6 +61,7 @@ def _charge_due(name, today):
 		get_open_project(subscription.donation_project, subscription.amount)
 	except (ProjectClosedError, AmountExceedsRemainingError):
 		subscription.stop(PROJECT_CLOSED)
+		notify(subscription, "stopped")
 		return "stopped"
 	except frappe.DoesNotExistError:
 		# Unpublished: maybe only for a while, so the subscription is kept for an admin to decide
@@ -76,3 +77,182 @@ def _charge_due(name, today):
 
 def _has_charge(name, filters):
 	return bool(frappe.db.exists("Donation", {"recurring_donation": name, **filters}))
+
+
+# Draft wording, to be approved by the client before go-live. Kept here rather than in translation
+# files because these messages are sent outside any request, in the language stored on the subscription.
+MESSAGES = {
+	"receipt": {
+		"en": {
+			"subject": "Thank you for your {frequency} donation",
+			"body": "Thank you, {name}. We received your {frequency} donation of {amount} for {project}.",
+			"sms": "{organization}: thank you, we received your {frequency} donation of {amount} for "
+			"{project}. Next charge: {next_date}.",
+		},
+		"ar": {
+			"subject": "شكراً لتبرعك {frequency}",
+			"body": "شكراً لك {name}، استلمنا تبرعك {frequency} بمبلغ {amount} لمشروع {project}.",
+			"sms": "{organization}: شكراً لك، استلمنا تبرعك {frequency} بمبلغ {amount} لمشروع {project}. "
+			"موعد الخصم القادم: {next_date}.",
+		},
+	},
+	"stopped": {
+		"en": {
+			"subject": "Your recurring donation has been stopped",
+			"body": "Dear {name}, the project {project} has reached its target or closed, so your "
+			"{frequency} donation has been stopped and your card will not be charged again. "
+			"Thank you for your support.",
+			"sms": "{organization}: the project {project} has closed, so your {frequency} donation has been "
+			"stopped. Your card will not be charged again. Thank you.",
+		},
+		"ar": {
+			"subject": "تم إيقاف تبرعك المتكرر",
+			"body": "عزيزي {name}، اكتمل مشروع {project} أو أُغلق، لذلك أوقفنا تبرعك {frequency} ولن يُخصم "
+			"أي مبلغ آخر من بطاقتك. شكراً لدعمك.",
+			"sms": "{organization}: أُغلق مشروع {project}، لذلك أوقفنا تبرعك {frequency} ولن يُخصم أي مبلغ آخر "
+			"من بطاقتك. شكراً لك.",
+		},
+	},
+}
+
+FREQUENCY_LABELS = {
+	"en": {"Weekly": "weekly", "Monthly": "monthly", "Annual": "annual"},
+	"ar": {"Weekly": "الأسبوعي", "Monthly": "الشهري", "Annual": "السنوي"},
+}
+
+DETAIL_LABELS = {
+	"en": {
+		"project": "Project",
+		"amount": "Amount",
+		"frequency": "Frequency",
+		"date": "Date",
+		"reference": "Reference",
+		"next_date": "Next charge",
+		"card": "Card",
+		"manage": "Manage your donation",
+	},
+	"ar": {
+		"project": "المشروع",
+		"amount": "المبلغ",
+		"frequency": "التكرار",
+		"date": "التاريخ",
+		"reference": "المرجع",
+		"next_date": "موعد الخصم القادم",
+		"card": "البطاقة",
+		"manage": "إدارة تبرعك",
+	},
+}
+
+
+def queue_receipt(donation):
+	"""Send the receipt once the charge is committed, so a rolled back save never thanks the donor."""
+	frappe.enqueue("afif.recurring.send_receipt", donation=donation.name, enqueue_after_commit=True)
+
+
+def send_receipt(donation):
+	donation = frappe.get_doc("Donation", donation)
+	if donation.payment_status != "Paid" or not donation.recurring_donation:
+		return
+	subscription = frappe.get_doc("Recurring Donation", donation.recurring_donation)
+	notify(
+		subscription,
+		"receipt",
+		date=getdate(donation.paid_at),
+		reference=donation.reference_id,
+		next_date=subscription.next_charge_date,
+	)
+
+
+def notify(subscription, kind, **values):
+	"""
+	Email the donor (the email is required on a subscription), and send an SMS too when there is a
+	mobile number. A channel that fails is logged and never fails the caller: the charge already happened.
+	"""
+	message = _render(subscription, kind, **values)
+	if subscription.donor_email:
+		try:
+			frappe.sendmail(
+				recipients=[subscription.donor_email],
+				subject=message["subject"],
+				template="recurring_donation_notice",
+				args=message["args"],
+				reference_doctype=subscription.doctype,
+				reference_name=subscription.name,
+			)
+		except Exception:
+			frappe.log_error(
+				title=f"Recurring donation {kind} email failed for {subscription.name}",
+				message=frappe.get_traceback(),
+			)
+	if subscription.donor_mobile:
+		try:
+			from frappe.core.doctype.sms_settings.sms_settings import send_sms
+
+			send_sms(receiver_list=[subscription.donor_mobile], msg=message["sms"], success_msg=False)
+		except Exception:
+			frappe.log_error(
+				title=f"Recurring donation {kind} SMS failed for {subscription.name}",
+				message=frappe.get_traceback(),
+			)
+
+
+def _render(subscription, kind, date=None, reference=None, next_date=None):
+	lang = subscription.language if subscription.language in ("ar", "en") else "ar"
+	settings = frappe.get_single("Dibsy Settings")
+	organization = (
+		settings.get_organization_ar() if lang == "ar" else settings.get_organization()
+	) or settings.get_organization()
+	title, title_ar = frappe.db.get_value(
+		"Donation Project", subscription.donation_project, ["title", "title_ar"]
+	) or (subscription.donation_project, None)
+	project = (title_ar if lang == "ar" else None) or title or subscription.donation_project
+	labels = DETAIL_LABELS[lang]
+	frequency = FREQUENCY_LABELS[lang].get(subscription.frequency, subscription.frequency)
+	values = {
+		"name": subscription.donor_name or "",
+		"organization": organization,
+		"project": project,
+		"frequency": frequency,
+		"amount": f"{frappe.utils.flt(subscription.amount):,.2f} {subscription.currency or ''}".strip(),
+		"date": _format_date(date),
+		"next_date": _format_date(next_date),
+	}
+	texts = MESSAGES[kind][lang]
+
+	details = [
+		(labels["project"], project),
+		(labels["amount"], values["amount"]),
+		(labels["frequency"], frequency),
+	]
+	if date:
+		details.append((labels["date"], values["date"]))
+	if reference:
+		details.append((labels["reference"], reference))
+	if subscription.card_last4:
+		details.append(
+			(labels["card"], f"{subscription.card_scheme or ''} •••• {subscription.card_last4}".strip())
+		)
+	if next_date and kind != "stopped":
+		details.append((labels["next_date"], values["next_date"]))
+
+	return {
+		"subject": texts["subject"].format(**values),
+		"sms": texts["sms"].format(**values),
+		"args": {
+			"lang": lang,
+			"paragraphs": [texts["body"].format(**values)],
+			"details": details,
+			"manage_url": manage_url(subscription) if kind != "stopped" else None,
+			"manage_label": labels["manage"],
+			"organization": organization,
+		},
+	}
+
+
+def manage_url(subscription):
+	"""The donor's self-service page (phase 4), opened with the subscription's secret token."""
+	return frappe.utils.get_url(f"/recurring/{subscription.manage_token}")
+
+
+def _format_date(date):
+	return getdate(date).strftime("%d/%m/%Y") if date else ""
