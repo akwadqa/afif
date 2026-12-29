@@ -21,6 +21,7 @@ from afif.afif.doctype.donation_project.donation_project import (
 from afif.afif.doctype.recurring_donation.recurring_donation import ENDED_STATUSES, SERVER_FAILURES
 
 PROJECT_CLOSED = "Project closed"
+AMOUNT_ABOVE_REMAINING = "Amount above what the project still needs"
 
 
 def run_daily_jobs():
@@ -93,9 +94,8 @@ def _charge_due(name, today):
 
 	try:
 		get_open_project(subscription.donation_project, subscription.amount)
-	except (ProjectClosedError, AmountExceedsRemainingError):
-		subscription.stop(PROJECT_CLOSED)
-		notify(subscription, "stopped")
+	except (ProjectClosedError, AmountExceedsRemainingError) as exc:
+		_stop_for_project(subscription, exc)
 		return "stopped"
 	except frappe.DoesNotExistError:
 		# Unpublished: maybe only for a while, so the subscription is kept. This cycle is left out, or the
@@ -116,6 +116,16 @@ def _charge_due(name, today):
 		return "skipped"
 	after_charge(subscription, charge)
 	return "charged"
+
+
+def _stop_for_project(subscription, exc):
+	"""Stop a subscription its project can't take any more, and tell the donor which of the two reasons it is."""
+	if isinstance(exc, AmountExceedsRemainingError):
+		subscription.stop(AMOUNT_ABOVE_REMAINING)
+		notify(subscription, "stopped_amount")
+	else:
+		subscription.stop(PROJECT_CLOSED)
+		notify(subscription, "stopped")
 
 
 def after_charge(subscription, charge):
@@ -192,9 +202,12 @@ def pay_now(subscription):
 
 	try:
 		get_open_project(subscription.donation_project, subscription.amount)
-	except (ProjectClosedError, AmountExceedsRemainingError):
-		subscription.stop(PROJECT_CLOSED)
-		notify(subscription, "stopped")
+	except (ProjectClosedError, AmountExceedsRemainingError) as exc:
+		_stop_for_project(subscription, exc)
+		if isinstance(exc, AmountExceedsRemainingError):
+			raise PayRefused(
+				_("This project now needs less than your donation amount, so your donation has stopped.")
+			) from None
 		raise PayRefused(
 			_("This project is no longer accepting donations, so your donation has stopped.")
 		) from None
@@ -419,6 +432,27 @@ MESSAGES["card_expiring"] = {
 	},
 }
 
+# The project is still open, so the donor is invited to give what it still needs
+MESSAGES["stopped_amount"] = {
+	"en": {
+		"subject": "Your {frequency} donation has been stopped",
+		"body": "Dear {name}, the project {project} now needs less than your donation amount of {amount}, so "
+		"your {frequency} donation has been stopped and your card will not be charged again. You are "
+		"welcome to donate a smaller amount or choose another project. Thank you for your support.",
+		"sms": "{organization}: the project {project} now needs less than your donation amount, so your "
+		"{frequency} donation has been stopped. Your card will not be charged again. To donate a smaller "
+		"amount or choose another project: {donate_url}",
+	},
+	"ar": {
+		"subject": "تم إيقاف تبرعك {frequency}",
+		"body": "عزيزي {name}، المبلغ المتبقي لمشروع {project} أصبح أقل من مبلغ تبرعك {amount}، لذلك أوقفنا "
+		"تبرعك {frequency} ولن يُخصم أي مبلغ آخر من بطاقتك. يسعدنا أن تتبرع بمبلغ أقل أو تختار مشروعاً آخر. "
+		"شكراً لدعمك.",
+		"sms": "{organization}: المبلغ المتبقي لمشروع {project} أصبح أقل من مبلغ تبرعك، لذلك أوقفنا تبرعك "
+		"{frequency} ولن يُخصم أي مبلغ آخر من بطاقتك. للتبرع بمبلغ أقل أو اختيار مشروع آخر: {donate_url}",
+	},
+}
+
 MESSAGES["cancelled"] = {
 	"en": {
 		"subject": "Your {frequency} donation has been cancelled",
@@ -439,6 +473,7 @@ MESSAGES["cancelled"] = {
 # The button of an email, and the labels of its dates, for messages that have them
 ACTIONS = {
 	"failed": {"url": "donate_url", "en": "Donate again", "ar": "تبرّع من جديد"},
+	"stopped_amount": {"url": "donate_url", "en": "Donate again", "ar": "تبرّع من جديد"},
 	"step_up": {"url": "checkout_url", "en": "Confirm the payment", "ar": "تأكيد الدفع"},
 	"charge_failed": {"next_label": "retry_date"},
 	"card_expiring": {
@@ -775,7 +810,7 @@ def _name_in_message(name, lang):
 
 
 # Messages after which the subscription has ended, so they carry no manage link
-ENDED = ("stopped", "failed", "cancelled", "final_receipt")
+ENDED = ("stopped", "stopped_amount", "failed", "cancelled", "final_receipt")
 
 
 def _render(

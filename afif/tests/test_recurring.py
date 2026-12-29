@@ -131,14 +131,25 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		self.assertIn("stopped", self.sendmail.call_args.kwargs["subject"])
 		self.assertEqual(self.send_sms.call_args.kwargs["receiver_list"], ["+97455512345"])
 
-	def test_amount_above_what_is_left_stops_the_subscription(self):
-		subscription = self.due_subscription()
+	def test_amount_above_what_is_left_stops_the_subscription_with_its_own_message(self):
 		credit_donation(self.project.name, 9980)
+		for lang, reason in (("en", "now needs less than your donation amount"), ("ar", "أقل من مبلغ تبرعك")):
+			with self.subTest(lang=lang):
+				subscription = self.due_subscription(language=lang)
 
-		summary = self.run_job()
+				summary = self.run_job()
 
-		self.assertIn(subscription.name, summary["stopped"])
-		self.assertEqual(self.subscription(subscription).status, "Cancelled")
+				self.assertIn(subscription.name, summary["stopped"])
+				after = self.subscription(subscription)
+				self.assertEqual(
+					(after.status, after.cancel_reason),
+					("Cancelled", "Amount above what the project still needs"),
+				)
+				email = self.sendmail.call_args.kwargs["args"]
+				self.assertIn(reason, email["paragraphs"][0])
+				self.assertTrue(email["action_url"].endswith("/donate"))
+				self.assertIsNone(email["manage_url"])
+				self.assertIn(reason, self.send_sms.call_args.kwargs["msg"])
 
 	def test_unpublished_project_leaves_the_cycle_out_and_keeps_the_subscription(self):
 		subscription = self.due_subscription(add_days(getdate(), -2), failed_attempts=1)
@@ -956,6 +967,16 @@ class TestPayFromManagePage(SchedulerTestCase):
 		response, post = self.pay(subscription, self.step_up())
 
 		self.assertEqual((response.http_status_code, response.data["status"]), (409, "Active"))
+		post.assert_not_called()
+
+	def test_an_amount_above_what_is_left_stops_the_subscription(self):
+		subscription = self.retrying()
+		credit_donation(self.project.name, 9980)
+
+		response, post = self.pay(subscription, self.step_up())
+
+		self.assertEqual((response.http_status_code, response.data["status"]), (409, "Cancelled"))
+		self.assertIn("needs less than your donation amount", response.message)
 		post.assert_not_called()
 
 	def test_a_closed_project_stops_the_subscription(self):
