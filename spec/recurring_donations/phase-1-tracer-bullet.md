@@ -6,8 +6,8 @@ A donor picks "Monthly" in the donation dialog, gives a name and email, enters t
 
 ## Prerequisites
 
-- The Dibsy.JS (`/dibsy-js`) and Card tokens (`/on-demand-payments`) guides, for the exact calls (V1, V2), and the public key (V3).
-- Answers to D3 (sandbox enabled, test cards), D10, D11 and D12.
+- On-demand payments enabled on the Dibsy **test** account (D3), and the test public key (V3).
+- Answers to D10, D11 and D12 (helpful; they don't block the tracer bullet).
 
 ## Scope
 
@@ -27,11 +27,12 @@ Each fix gets a regression test, checked by reverting the fix.
   - `create_customer(subscription)`: `POST /v2/customers` with `name`, `email`, `phone`, and `metadata.recurringDonation` → `dibsy_customer_id`.
   - `list_card_tokens(customer_id)`: `GET /v2/customers/{id}/card-tokens`. Fills `card_scheme`, `card_last4`, `card_expiry` and `token_expires_at`, and confirms the saved token belongs to that customer.
   - `charge_recurring(subscription)`: creates a `Donation` (`sequence_type = recurring`), then `POST /v2/payments` with `amount`, `description`, `method: creditcard`, `sequenceType: recurring`, `customerId`, `cardToken`, `redirectUrl`, `webhookUrl` and `metadata` (donation, subscription). Stores `gateway_transaction_id`.
+  - `charge_recurring` applies the `status` from the create response at once (`succeeded`, `failed`, or `open` for 3-D Secure), so the result doesn't depend only on the webhook.
   - Webhook: unchanged for one-off payments. For a recurring Donation it also updates the subscription (`last_charge_date`, and `start_date` on the first success).
-- First charge: `create_donation` calls `charge_recurring` with the token from the browser, and returns Dibsy's checkout URL so the donor completes 3-D Secure. The subscription becomes `Active` when the webhook sees that payment paid. If it fails, the subscription stays `Pending Setup` and is never charged.
-- `afif/donation_api.py` `create_donation(..., frequency="One-Time")`: for `Monthly` (the only cycle in this phase) it requires a name, an email and a `card_token`, then creates the subscription and the customer, and makes the first charge. It is refused when `enable_recurring` is off.
+- First charge: `create_donation` calls `charge_recurring` with the token from the browser (valid 15 minutes, so this happens in the same request), and returns Dibsy's checkout URL (`status: open`) so the donor completes 3-D Secure. The subscription becomes `Active` when the webhook sees that payment paid. If it fails, the subscription stays `Pending Setup` and is never charged.
+- `afif/donation_api.py` `create_donation(..., frequency="One-Time")`: for `Monthly` (the only cycle in this phase) it requires a name, an email, a `card_token` and `consent=1`, then creates the subscription (storing the consent) and the customer, and makes the first charge. It is refused when `enable_recurring` is off.
 - Desk: a **Charge now** button on `Recurring Donation` (System Manager only).
-- Frontend `DonationDialog.vue`: send `frequency`. Show Monthly only when recurring is enabled. With Monthly, the name and email are required, the method is card only, and a translated note explains that the card will be saved for monthly charges. A Dibsy.JS card form replaces the hosted method choice, and its `cardToken` is sent to `create_donation`.
+- Frontend `DonationDialog.vue`: send `frequency`. Show Monthly only when recurring is enabled. With Monthly, the name and email are required, the method is card only, and a translated note explains that the card will be saved for monthly charges. A Dibsy.JS card form replaces the hosted method choice: load `https://cdn.dibsy.one/js/dibsy-2.0.0.js` on demand, `await Dibsy(publicKey, { locale: 'en_US' })`, mount `cardHolder`, `cardNumber`, `expiryDate` and `verificationCode`, then send the result of `dibsy.cardToken()` to `create_donation`. Field errors from the `change` events are shown under each field (V4). The fields are styled with the brand colour `#34B0EE`. A required consent checkbox is added.
 
 ## Files
 
@@ -47,11 +48,12 @@ Dibsy is mocked in the unit tests.
 
 - Gap fixes: a failed payment stores `details.failureReason`; a payment re-fetched as `settled` marks the donation `Paid`.
 - `create_donation` with `Monthly` and no email is refused. With an email, it creates a `Pending Setup` subscription and a customer. With `One-Time`, the behavior is unchanged.
-- `charge_recurring` sends `sequenceType: recurring`, `method: creditcard`, `customerId` and `cardToken`, and links the new Donation.
+- `charge_recurring` sends `sequenceType: recurring`, `method: creditcard`, `customerId` and `cardToken`, and links the new Donation. It handles each create-response status: `succeeded`, `failed` and `open`.
+- `create_donation` with `Monthly` and no consent is refused.
 - The webhook on a paid recurring Donation updates the subscription. A failed one leaves the subscription unchanged in this phase.
 - No guest API response contains the `card_token` or `dibsy_customer_id`.
-- Manual sandbox run: the full flow, with the IDs (`ct_…`, `tk_…`, `pt_…`) recorded in `progress.md`.
+- Manual sandbox run with test card `4242 4242 4242 4242`: the first charge with 3-D Secure, then **Charge now** (direct capture). Then a subscription with `2223 0000 0000 0007` (insufficient funds). The IDs (`ct_…`, `tk_…`, `pt_…`) are recorded in `progress.md`.
 
 ## Done when
 
-The tests pass, the reverted gap fixes make their tests fail, the frontend builds (`yarn build`, `yarn lint`), and the sandbox run shows a Paid recurring Donation linked to an Active subscription. The plan is updated with the exact Dibsy.JS calls.
+The tests pass, the reverted gap fixes make their tests fail, the frontend builds (`yarn build`, `yarn lint`), and the sandbox run shows a Paid recurring Donation linked to an Active subscription. Deviations are recorded in `progress.md`.

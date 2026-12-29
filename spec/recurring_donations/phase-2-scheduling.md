@@ -15,6 +15,8 @@ Active subscriptions are charged automatically on their due date, for every allo
   - Selects `Active` subscriptions with `next_charge_date <= today`.
   - Per subscription: row lock, skip if it already has a `Pending` charge, then call `charge_recurring`. One failure doesn't stop the batch, and each one is logged.
   - Project checks: if the project is `Closed` or the amount is above what is left, skip the charge and set the subscription to `Paused` (P5).
+- Pre-charge reminder: `reminder_days_before` (P11) days before `next_charge_date`, the donor is told the amount and date, with the manage link. `reminder_sent_for` makes sure it is sent once per charge.
+- Receipt after each successful charge (Dibsy recommends a notice before and after every charge).
 - Optional end date / number of charges, if P9 requires it.
 
 ## Files
@@ -31,6 +33,7 @@ Active subscriptions are charged automatically on their due date, for every allo
 - Running the job twice on the same day charges once.
 - A closed project, or one with too little left, pauses the subscription and doesn't charge it.
 - One subscription raising an error doesn't block the others.
+- The reminder is sent once per charge date, on the right day.
 
 ## Done when
 
