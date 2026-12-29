@@ -20,14 +20,14 @@
 - 2026-12-29 (phase 1): the card form is its own component (`DibsyCardForm.vue`, `utils/dibsy.js`), which wasn't in the phase's file list.
 - 2026-12-29 (phase 1): if Dibsy refuses a charge request (4xx), no payment exists and the Donation is `Failed`. On a timeout or a 5xx the payment may exist, so the Donation stays `Pending` without a payment id. This blocks further charges until an admin checks it in Dibsy. Reconciliation can't catch it up, because it needs the payment id.
 - 2026-12-29 (phase 1): `next_charge_date` isn't set yet; that comes with the scheduling rules in phase 2.
-- 2026-12-29 (phase 1): field errors are shown under the form, from `cardToken()`'s error, and not under each field. Styling inside the Dibsy iframes and an Arabic locale are also not done. All three need Dibsy.JS API details that aren't in the plan.
+- 2026-12-29 (phase 1): the card form follows the Dibsy.JS page: an error under each field from its `change` event, typography passed to `createComponent`, and the `.dibsy-component` state classes styled. The locale is still `en_US`, so Dibsy's field errors are in English on the Arabic site, because the page doesn't list the other locales.
 
 ## Verification (phase 1)
 
 - Python: tests written in `afif/tests/test_dibsy.py` and `recurring_donation/test_recurring_donation.py`. **They have not run** (no bench in the development container). To run them: `bench --site afif.akwad.qa run-tests --module afif.tests.test_dibsy` and `--module afif.afif.doctype.recurring_donation.test_recurring_donation`. `ruff check` (pyflakes and bugbear rules) is clean on the changed files.
 - Frontend: `vitest run` passes (11 files, 102 tests). `vite build` passes in a copy laid out like a bench. Biome is clean on the new files; the existing files already had Biome errors before this work (141 in `frontend/`), and `yarn lint` (`--write`) wasn't run, so that it doesn't reformat them.
 - The dialog was checked in a browser against mocked APIs and a stub Dibsy.JS, in Arabic and English: the form validates, and it sends `frequency`, `card_token`, `consent` and `consent_text`.
-- Manual test cases on the Dibsy test environment: not done yet.
+- Bench tests and the manual test cases on the Dibsy test environment: on hold until the DevC dev environment is set up.
 
 ## Open issues
 
