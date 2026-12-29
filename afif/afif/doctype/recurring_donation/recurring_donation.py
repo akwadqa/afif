@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Akwad and contributors
 # For license information, please see license.txt
 
+from dateutil.relativedelta import relativedelta
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -11,6 +13,37 @@ from afif.afif.doctype.donation.donation import Donation
 from afif.afif.doctype.donation_project.donation_project import get_open_project
 
 RECURRING_FREQUENCIES = ("Weekly", "Monthly", "Annual")
+
+# Shortest length of each cycle, to start the search for the next due date close to it
+MIN_CYCLE_DAYS = {"Weekly": 7, "Monthly": 28, "Annual": 365}
+
+
+def due_date(anchor, frequency, cycle):
+	"""
+	The due date `cycle` cycles after the anchor. Computed from the anchor every time, so it never
+	drifts: relativedelta keeps the anchor's day and uses the last day of shorter months
+	(Jan 31 -> Feb 28 -> Mar 31), and Feb 29 -> Feb 28 in years that are not leap years.
+	"""
+	anchor = getdate(anchor)
+	if frequency == "Weekly":
+		return anchor + relativedelta(weeks=cycle)
+	if frequency == "Monthly":
+		return anchor + relativedelta(months=cycle)
+	if frequency == "Annual":
+		return anchor + relativedelta(years=cycle)
+	frappe.throw(_("Unsupported donation frequency"))
+
+
+def next_due_date_after(anchor, frequency, day):
+	"""The first due date strictly after `day`; cycle 0 (the anchor) is the first charge itself."""
+	anchor, day = getdate(anchor), getdate(day)
+	cycle = max(1, (day - anchor).days // MIN_CYCLE_DAYS[frequency])
+	# The estimate never overshoots: step back while the previous cycle is still after `day`
+	while cycle > 1 and due_date(anchor, frequency, cycle - 1) > day:
+		cycle -= 1
+	while due_date(anchor, frequency, cycle) <= day:
+		cycle += 1
+	return due_date(anchor, frequency, cycle)
 
 
 class RecurringDonation(Document):
@@ -53,6 +86,10 @@ class RecurringDonation(Document):
 				self.start_date = charge_date
 				self.update_card_details()
 			self.last_charge_date = charge_date
+			# The charge paid for the cycle due on next_charge_date, even if it was paid late or early,
+			# so the next one is the cycle after both; missed cycles are skipped, never charged together
+			paid_through = max(charge_date, getdate(self.next_charge_date or charge_date))
+			self.next_charge_date = next_due_date_after(self.start_date, self.frequency, paid_through)
 			self.failed_attempts = 0
 			self.last_failure_reason = None
 		elif donation.payment_status == "Failed":

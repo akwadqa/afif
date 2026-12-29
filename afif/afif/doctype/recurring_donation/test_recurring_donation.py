@@ -4,9 +4,11 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import getdate
+from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_days, getdate
 
 from afif import dibsy
+from afif.afif.doctype.recurring_donation.recurring_donation import due_date, next_due_date_after
 from afif.afif.doctype.donation_project.donation_project import ProjectClosedError, credit_donation
 from afif.tests.test_dibsy import DibsyTestCase, dibsy_payment
 
@@ -50,6 +52,47 @@ class RecurringTestCase(DibsyTestCase):
 		return frappe.get_doc("Recurring Donation", subscription.name)
 
 
+class TestDueDates(FrappeTestCase):
+	def dates(self, anchor, frequency, cycles):
+		return [str(due_date(anchor, frequency, n)) for n in range(cycles)]
+
+	def test_monthly_from_the_31st_uses_the_last_day_of_shorter_months(self):
+		self.assertEqual(
+			self.dates("2027-01-31", "Monthly", 5),
+			["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30", "2027-05-31"],
+		)
+		self.assertEqual(str(due_date("2028-01-31", "Monthly", 1)), "2028-02-29")
+
+	def test_annual_from_feb_29_uses_feb_28_outside_leap_years(self):
+		self.assertEqual(
+			self.dates("2028-02-29", "Annual", 5),
+			["2028-02-29", "2029-02-28", "2030-02-28", "2031-02-28", "2032-02-29"],
+		)
+
+	def test_weekly_keeps_the_weekday_across_month_ends(self):
+		dates = self.dates("2027-01-27", "Weekly", 4)
+		self.assertEqual(dates, ["2027-01-27", "2027-02-03", "2027-02-10", "2027-02-17"])
+		self.assertEqual({getdate(d).weekday() for d in dates}, {getdate("2027-01-27").weekday()})
+
+	def test_no_drift_after_twelve_cycles(self):
+		self.assertEqual(str(due_date("2027-01-31", "Monthly", 12)), "2028-01-31")
+		self.assertEqual(str(due_date("2027-01-01", "Weekly", 12)), "2027-03-26")
+		self.assertEqual(str(due_date("2028-02-29", "Annual", 12)), "2040-02-29")
+
+	def test_next_due_date_is_strictly_after_the_day(self):
+		for day, expected in (
+			("2027-01-31", "2027-02-28"),  # the first charge
+			("2027-02-27", "2027-02-28"),
+			("2027-02-28", "2027-03-31"),  # charged on its due date
+			("2027-03-05", "2027-03-31"),  # charged late
+			("2027-08-15", "2027-08-31"),  # months later: missed cycles are skipped
+		):
+			with self.subTest(day=day):
+				self.assertEqual(str(next_due_date_after("2027-01-31", "Monthly", day)), expected)
+		self.assertEqual(str(next_due_date_after("2027-01-01", "Weekly", "2030-06-01")), "2030-06-07")
+		self.assertEqual(str(next_due_date_after("2028-02-29", "Annual", "2029-02-28")), "2030-02-28")
+
+
 class TestActivation(RecurringTestCase):
 	def test_first_succeeded_charge_activates_with_card_details(self):
 		subscription = self.make_subscription()
@@ -61,6 +104,7 @@ class TestActivation(RecurringTestCase):
 		self.assertEqual(subscription.status, "Active")
 		self.assertEqual(subscription.start_date, getdate())
 		self.assertEqual(subscription.last_charge_date, getdate())
+		self.assertEqual(subscription.next_charge_date, due_date(getdate(), "Monthly", 1))
 		self.assertEqual(
 			(subscription.card_scheme, subscription.card_last4, subscription.card_expiry),
 			("VISA", "4242", "12/29"),
@@ -104,6 +148,34 @@ class TestActivation(RecurringTestCase):
 		self.assertEqual(subscription.failed_attempts, 0)
 		self.assertFalse(subscription.last_failure_reason)
 		list_tokens.assert_not_called()
+
+	def test_paid_charge_moves_next_charge_date_one_cycle_from_the_due_date(self):
+		today = getdate()
+		for label, next_before, expected in (
+			("on time", today, next_due_date_after(today, "Weekly", today)),
+			("late", add_days(today, -3), next_due_date_after(add_days(today, -3), "Weekly", today)),
+			# Charge now, before the due date: that cycle is paid, so the next one is after it
+			("early", add_days(today, 3), add_days(today, 10)),
+		):
+			with self.subTest(label):
+				subscription = self.make_subscription(
+					status="Active", frequency="Weekly", start_date=add_days(next_before, -7)
+				)
+				subscription.db_set("next_charge_date", next_before)
+				donation = self.first_charge(subscription)
+
+				self.webhook_status(donation, "succeeded")
+
+				self.assertEqual(self.subscription(subscription).next_charge_date, getdate(expected))
+
+	def test_failed_charge_keeps_next_charge_date(self):
+		subscription = self.make_subscription(status="Active", start_date=add_days(getdate(), -30))
+		subscription.db_set("next_charge_date", getdate())
+		donation = self.first_charge(subscription)
+
+		self.webhook_status(donation, "failed")
+
+		self.assertEqual(self.subscription(subscription).next_charge_date, getdate())
 
 	def test_one_off_donation_does_not_touch_subscriptions(self):
 		donation = self.make_donation()
