@@ -85,11 +85,15 @@ def _require_enabled(settings):
 		frappe.throw(_("Dibsy payment gateway is disabled. Enable it in Dibsy Settings."))
 
 
-def _redirect_url(settings, donation):
+def _success_url(settings):
 	success_url = (settings.success_url or "").strip()
 	if not success_url:
 		frappe.throw(_("Missing Success Redirect URL in Dibsy Settings."))
-	return f"{success_url}?ref={donation.reference_id}"
+	return success_url
+
+
+def _redirect_url(settings, donation):
+	return f"{_success_url(settings)}?ref={donation.reference_id}"
 
 
 def _payment_payload(settings, donation):
@@ -177,6 +181,25 @@ class ChargeNotAllowedError(frappe.ValidationError):
 	"""The subscription can't be charged as it is now. Nothing was sent to Dibsy."""
 
 
+class DibsyAccountError(frappe.ValidationError):
+	"""Our Dibsy settings or account are at fault, so no subscription can be charged until it is fixed."""
+
+
+class DibsyAccountRefusedError(DibsyAccountError):
+	"""Dibsy refused a charge because of our account. Its Donation is Failed, which alerts admin."""
+
+
+def _require_ready(settings):
+	"""Check the settings a charge needs before its Donation exists, so a mistake there leaves none behind."""
+	try:
+		_require_enabled(settings)
+		settings.get_base_url()
+		settings.get_secret_key()
+		_success_url(settings)
+	except frappe.ValidationError as exc:
+		raise DibsyAccountError(str(exc)) from exc
+
+
 def create_customer(subscription):
 	"""Create the Dibsy customer that owns the subscription's card token, and store its id."""
 	payload = {
@@ -223,6 +246,11 @@ def _status_code(exc):
 	return getattr(getattr(exc, "response", None), "status_code", None) or 0
 
 
+def _is_account_error(exc):
+	"""Our key, permissions or rate limit: nothing to do with this charge, and the next would fail too."""
+	return _status_code(exc) in (401, 403, 429)
+
+
 def _is_refusal(exc):
 	"""Whether Dibsy refused the request, so no payment exists. A 408 is a timeout: it may exist."""
 	status = _status_code(exc)
@@ -241,7 +269,7 @@ def charge_recurring(subscription, still_due=None):
 	have been paid since the caller decided to charge.
 	"""
 	settings = _settings()
-	_require_enabled(settings)
+	_require_ready(settings)
 
 	# Locked until commit, so two clicks (or a click and the scheduler) can't both charge
 	subscription = frappe.get_doc("Recurring Donation", subscription.name, for_update=True)
@@ -311,14 +339,19 @@ def charge_recurring(subscription, still_due=None):
 			title=f"Dibsy recurring charge failed for {donation.name}", message=frappe.get_traceback()
 		)
 		if _is_refusal(exc):
-			# Dibsy validated and refused the request: no payment exists, so the charge is final
+			# Dibsy refused the request: no payment exists, so the charge is final
 			_apply_status(
 				donation.name,
 				{
 					"status": "failed",
-					"details": {"failureReason": "api_error", "failureMessage": _api_error_details(exc)},
+					"details": {
+						"failureReason": "account_error" if _is_account_error(exc) else "api_error",
+						"failureMessage": _api_error_details(exc),
+					},
 				},
 			)
+			if _is_account_error(exc):
+				_throw_account_refused()
 			frappe.throw(
 				_("The card could not be charged. Please try again with another card."), RecurringChargeError
 			)
@@ -339,6 +372,8 @@ def charge_recurring(subscription, still_due=None):
 	checkout_url = _checkout_url(res) if status == "open" else ""
 	if status != "open":
 		_apply_status(donation.name, res)
+	if _failure_details(res).get("failureReason") == "ip_not_permitted":
+		_throw_account_refused()
 
 	return {
 		"donation": donation.name,
@@ -347,6 +382,10 @@ def charge_recurring(subscription, still_due=None):
 		"checkout_url": checkout_url,
 		"redirect_url": payload["redirectUrl"],
 	}
+
+
+def _throw_account_refused():
+	frappe.throw(_("Unable to start payment with Dibsy. Please try again shortly."), DibsyAccountRefusedError)
 
 
 def list_card_tokens(customer_id):

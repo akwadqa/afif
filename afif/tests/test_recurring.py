@@ -148,6 +148,44 @@ class TestChargeDueSubscriptions(SchedulerTestCase):
 		self.assertEqual(self.charges(subscription), [])
 		self.assertEqual(self.subscription(subscription).status, "Active")
 
+	def test_our_own_account_error_pauses_the_run_and_costs_no_donor_anything(self):
+		from afif.tests.test_dibsy import http_error
+
+		blocked = {"id": "pt_ip", "status": "failed", "details": {"failureReason": "ip_not_permitted"}}
+		for answer in (
+			{"side_effect": http_error(401, {"title": "Unauthorized"})},
+			{"side_effect": http_error(429, {"title": "Too many requests"})},
+			{"return_value": blocked},
+		):
+			with self.subTest(answer=answer):
+				first = self.due_subscription(add_days(getdate(), -400), failed_attempts=2)
+				second = self.due_subscription(add_days(getdate(), -399))
+
+				with patch.object(dibsy, "_post", **answer) as post, patch.object(frappe.db, "rollback"):
+					recurring.charge_due_subscriptions()
+
+				post.assert_called_once()
+				self.assertEqual((self.charges(first), self.charges(second)), (["Failed"], []))
+				first, second = self.subscription(first), self.subscription(second)
+				self.assertEqual(
+					(first.status, first.failed_attempts, first.next_charge_date),
+					("Active", 2, add_days(getdate(), 1)),
+				)
+				self.assertEqual(second.next_charge_date, add_days(getdate(), -399))
+				for subscription in (first, second):
+					subscription.db_set("status", "Cancelled")
+
+	def test_a_mistake_in_the_settings_alerts_admin_once_and_creates_no_donation(self):
+		first, second = self.due_subscription(), self.due_subscription()
+		frappe.db.set_single_value("Dibsy Settings", "success_url", "")
+
+		with patch.object(recurring, "alert_admins") as alert:
+			self.run_job()
+
+		alert.assert_called_once()
+		self.post.assert_not_called()
+		self.assertEqual((self.charges(first), self.charges(second)), ([], []))
+
 	def test_one_error_does_not_stop_the_others(self):
 		broken = self.due_subscription(add_days(getdate(), -1))
 		working = self.due_subscription()
@@ -446,7 +484,7 @@ class TestFailureNotices(SchedulerTestCase):
 		self.assertEqual(alert["recipients"], ["admin@afif.test"])
 
 	def test_server_side_failures_alert_admin(self):
-		for code in ("ip_not_permitted", "api_error"):
+		for code in ("ip_not_permitted", "account_error", "api_error"):
 			with self.subTest(code=code):
 				self.sendmail.reset_mock()
 				subscription = self.due_subscription()

@@ -267,10 +267,12 @@ class TestFailedCharges(RecurringTestCase):
 				self.assertEqual(subscription.next_charge_date, add_days(self.today, 1))
 
 	def test_server_failure_is_retried_without_counting(self):
-		subscription = self.fail_charge(self.active(), "ip_not_permitted")
+		for code in ("ip_not_permitted", "account_error", "api_error"):
+			with self.subTest(code=code):
+				subscription = self.fail_charge(self.active(), code)
 
-		self.assertEqual((subscription.status, subscription.failed_attempts), ("Active", 0))
-		self.assertEqual(subscription.next_charge_date, add_days(self.today, 1))
+				self.assertEqual((subscription.status, subscription.failed_attempts), ("Active", 0))
+				self.assertEqual(subscription.next_charge_date, add_days(self.today, 1))
 
 	def test_a_late_failure_for_an_older_charge_changes_nothing(self):
 		subscription = self.active()

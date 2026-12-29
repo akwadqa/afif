@@ -19,10 +19,10 @@ RECURRING_FREQUENCIES = ("Weekly", "Monthly", "Annual")
 
 # Dibsy failure codes the same card will never get past: the donor must subscribe again
 PERMANENT_FAILURES = ("card_expired", "invalid_card_number", "possible_fraud", "invalid_cvv")
-# About our server, not the donor's card: retried without counting against the donor
-SERVER_FAILURES = ("ip_not_permitted",)
-# Codes admin is told about, because they point at our side
-ALERT_FAILURES = ("ip_not_permitted", "api_error")
+# About our Dibsy account or server, so every other charge would be refused too
+ACCOUNT_FAILURES = ("ip_not_permitted", "account_error")
+# About our side, not the donor's card: retried without counting against the donor, and admin is told
+SERVER_FAILURES = (*ACCOUNT_FAILURES, "api_error")
 
 ENDED_STATUSES = ("Cancelled", "Failed")
 

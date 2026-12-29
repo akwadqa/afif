@@ -16,7 +16,7 @@ from afif.afif.doctype.donation_project.donation_project import (
 	ProjectClosedError,
 	get_open_project,
 )
-from afif.afif.doctype.recurring_donation.recurring_donation import ALERT_FAILURES, ENDED_STATUSES
+from afif.afif.doctype.recurring_donation.recurring_donation import ENDED_STATUSES, SERVER_FAILURES
 
 PROJECT_CLOSED = "Project closed"
 
@@ -31,7 +31,11 @@ def run_daily_jobs():
 
 
 def charge_due_subscriptions(limit=500):
-	"""Charge every Active subscription whose next charge date has come. One error doesn't stop the rest."""
+	"""
+	Charge every Active subscription whose next charge date has come. One error doesn't stop the rest,
+	except when our Dibsy account is at fault: every charge would be refused, so the rest wait for the
+	next run.
+	"""
 	today = getdate()
 	names = frappe.get_all(
 		"Recurring Donation",
@@ -46,6 +50,11 @@ def charge_due_subscriptions(limit=500):
 		try:
 			result = _charge_due(name, today)
 			frappe.db.commit()
+		except dibsy.DibsyAccountError as exc:
+			frappe.db.rollback()
+			summary["errors"].append(name)
+			_report_paused_charges(exc)
+			break
 		except Exception:  # noqa: BLE001 - one bad subscription must not stop the rest of the batch
 			frappe.db.rollback()
 			frappe.log_error(title=f"Recurring charge failed for {name}", message=frappe.get_traceback())
@@ -54,6 +63,18 @@ def charge_due_subscriptions(limit=500):
 		summary[result].append(name)
 
 	return summary
+
+
+def _report_paused_charges(exc):
+	frappe.log_error(title="Recurring charges paused", message=frappe.get_traceback())
+	# A refused charge already alerts admin through its own failure notice
+	if isinstance(exc, dibsy.DibsyAccountRefusedError):
+		return
+	alert_admins(
+		"Recurring donations are not being charged",
+		f"<p>{exc}</p><p>Please correct Dibsy Settings. No donor is charged or affected until then, and "
+		"the waiting charges are made on the next daily run.</p>",
+	)
 
 
 def _charge_due(name, today):
@@ -627,12 +648,13 @@ def send_failure_notice(donation, decision):
 		)
 	else:
 		notify(subscription, "charge_failed", failure_code=code, next_date=subscription.next_charge_date)
-	if donation.failure_code in ALERT_FAILURES:
+	if donation.failure_code in SERVER_FAILURES:
 		alert_admins(
 			f"Dibsy refused a recurring charge for {subscription.name}",
 			f"Donation {donation.name} failed with {donation.failure_reason}. This points at our server "
-			"or request (e.g. the server IP not allowed by Dibsy), not at the donor's card. "
-			f"It will be tried again on {subscription.next_charge_date}.",
+			"or request (e.g. the API key, or the server IP not allowed by Dibsy), not at the donor's card. "
+			f"It will be tried again on {subscription.next_charge_date}, without counting against the donor. "
+			"If the cause is our account, the other charges of that daily run wait for the next one too.",
 		)
 
 
