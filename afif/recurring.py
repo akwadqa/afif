@@ -646,7 +646,8 @@ def send_failure_notice(donation, decision):
 			f"Its card can no longer be charged ({donation.failure_reason}). The card token was voided "
 			f"and the donor was told to subscribe again. Last charge: {donation.name}.",
 		)
-	else:
+	elif code not in SERVER_FAILURES:
+		# Our own errors are nothing the donor can act on, and may repeat every day until we fix them
 		notify(subscription, "charge_failed", failure_code=code, next_date=subscription.next_charge_date)
 	if donation.failure_code in SERVER_FAILURES:
 		alert_admins(

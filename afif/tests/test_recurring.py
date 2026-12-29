@@ -483,7 +483,7 @@ class TestFailureNotices(SchedulerTestCase):
 		[alert] = self.emails("has failed")
 		self.assertEqual(alert["recipients"], ["admin@afif.test"])
 
-	def test_server_side_failures_alert_admin(self):
+	def test_server_side_failures_alert_admin_and_not_the_donor(self):
 		for code in ("ip_not_permitted", "account_error", "api_error"):
 			with self.subTest(code=code):
 				self.sendmail.reset_mock()
@@ -493,6 +493,8 @@ class TestFailureNotices(SchedulerTestCase):
 				recurring.send_failure_notice(donation.name, "retry")
 
 				self.assertEqual(len(self.emails("Dibsy refused")), 1)
+				self.assertEqual(self.emails("", subscription), [])
+				self.send_sms.assert_not_called()
 
 	def test_a_step_up_sends_the_checkout_link(self):
 		subscription = self.due_subscription(language="en")
