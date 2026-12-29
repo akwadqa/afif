@@ -170,7 +170,7 @@ import {
 } from '@/data/donation'
 import DibsyCardForm from '@/components/donation/DibsyCardForm.vue'
 
-const { t, isRTL } = useLanguage()
+const { t, isRTL, currentLang } = useLanguage()
 const { isOpen, activeProject, closeDonationDialog } = useDonationDialog()
 
 const viewportWidth = ref(window.innerWidth)
@@ -335,6 +335,7 @@ async function submitDonation() {
         card_token: token,
         consent: 1,
         consent_text: consentText.value,
+        lang: currentLang.value,
       })
     } finally {
       isTokenizing.value = false
